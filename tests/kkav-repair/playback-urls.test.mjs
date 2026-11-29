@@ -1,0 +1,40 @@
+// Execute the real playback export. Network is mocked; production proof is separate.
+import fs from 'node:fs/promises';import assert from 'node:assert/strict';
+const src=await fs.readFile(new URL('../../plugins/mwxk62.js',import.meta.url),'utf8');
+const factory=(await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64'))).default;
+class PluginError extends Error{constructor(code,message){super(message);this.code=code;}}
+const H1='https://h1.qhkjapp.com',H3='https://h3.xinghun1.com',SITE='https://www.53fuwk.com';
+const paths={'270371':'/data/264-720p-2000k/m3u8/2026/09/16/1789471829046207274/index.m3u8','275369':'/data/264-720p-2000k/m3u8/2026/09/30/1790750615221207918/index.m3u8'};
+function setup(primary,secondary,opts={}){
+ const calls=[];const hg={PluginError,storage:{get:async k=>k==='site:v2'?{url:SITE,at:Date.now()}:k==='cfg:v3'?{tupath:opts.imageBase||'https://ddd.aisheji8.com/data'}:null},http:{fetch:async r=>{
+  calls.push(r);assert.ok(!new URL(r.url).pathname.includes('/https:'),'must not prefix a complete URL with a CDN');
+  if(r.url.startsWith(SITE+'/api/movie/'))return {ok:true,status:200,url:r.url,data:JSON.stringify({code:0,data:{movieid:opts.id||1,Topic:'fixture',smallpic:opts.smallpic,h264m3u8url:primary,h264m3u8url2:secondary}})};
+  if(opts.failHost&&new URL(r.url).origin===opts.failHost)throw new PluginError('NETWORK','injected down');
+  if(opts.terminal)throw new PluginError(opts.terminal,'injected');
+  if(opts.all404)return {ok:false,status:404,url:r.url,data:''};
+  if(r.responseType==='text')return {ok:true,status:200,url:r.url,data:'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="enc.key"\n#EXTINF:3,\nsegment00000.ts\n#EXT-X-ENDLIST\n'};
+  return {ok:true,status:206,url:r.url,data:new Uint8Array(r.url.endsWith('enc.key')?16:1024)};
+ }}};
+ return {calls,api:factory(hg),run:()=>factory(hg).media.resolvePlayback({mediaId:String(opts.id||1),episodeId:'1',playlistId:'main',serverId:opts.serverId}, {signal:new AbortController().signal})};
+}
+let n=0;async function test(name,f){await f();console.log('PASS',name);n++;}
+for(const [id,path]of Object.entries(paths))await test('report movie '+id+' absolute H1 URL is preserved byte-for-byte',async()=>{const h=setup(H1+path,H3+path,{id});const p=await h.run();assert.equal(p.streams[0].url,H1+path);assert.equal(p.streams[0].serverId,'l1');assert.equal(h.calls[1].url,H1+path);assert.ok(h.calls.some(r=>r.url===H1+path.replace('index.m3u8','enc.key')));});
+await test('absolute primary fails then exact explicit secondary URL is selected',async()=>{const one=H1+'/primary/location/index.m3u8?signature=first',two=H3+'/different/location/index.m3u8?signature=second';const h=setup(one,two,{failHost:H1});const p=await h.run();assert.equal(p.streams[0].url,two);assert.ok(!h.calls.some(r=>r.url.includes(H3+'/primary/')),'never overwrite secondary path or signature');});
+await test('absolute URL query parameters are not rebuilt or dropped',async()=>{const raw=H1+'/x/index.m3u8?sig=a%2Fb&expires=999';assert.equal((await setup(raw).run()).streams[0].url,raw);});
+await test('user selected l2 chooses matching official absolute backup first',async()=>{const h=setup(H1+'/one/index.m3u8',H3+'/two/index.m3u8',{serverId:'l2'});assert.equal((await h.run()).streams[0].url,H3+'/two/index.m3u8');assert.equal(h.calls[1].url,H3+'/two/index.m3u8');});
+for(const raw of ['/relative/index.m3u8','relative/index.m3u8'])await test('relative '+raw+' preserves declared CDN fallback',async()=>{const h=setup(raw,undefined,{failHost:H3});const p=await h.run();assert.equal(p.streams[0].url,H1+'/relative/index.m3u8');assert.equal(p.streams[0].serverId,'l1');});
+await test('protocol-relative official URL is promoted to HTTPS without double prefix',async()=>assert.equal((await setup('//h1.qhkjapp.com/protocol/index.m3u8').run()).streams[0].url,H1+'/protocol/index.m3u8'));
+await test('duplicate official URLs do not create duplicate streams or probes',async()=>{const h=setup(H1+'/same/index.m3u8',H1+'/same/index.m3u8');const p=await h.run();assert.equal(p.streams.length,1);assert.equal(h.calls.filter(r=>r.responseType==='text'&&!r.url.startsWith(SITE)).length,1);});
+await test('unknown official HTTPS CDN is preserved, never rewritten into guessed mirror',async()=>{const raw='https://official.fixture.invalid/video/index.m3u8';const h=setup(raw);const p=await h.run();assert.equal(p.streams[0].url,raw);assert.equal(p.streams[0].serverId,undefined);assert.ok(h.calls.slice(1).every(r=>new URL(r.url).origin==='https://official.fixture.invalid'));});
+await test('missing primary uses explicit secondary field',async()=>{const p=await setup(null,H3+'/backup/index.m3u8').run();assert.equal(p.streams[0].url,H3+'/backup/index.m3u8');});
+await test('whitespace is trimmed before validation and deduplication',async()=>{const raw=H1+'/trim/index.m3u8';assert.equal((await setup(' '+raw+' ',raw).run()).streams.length,1);});
+for(const raw of ['http://h1.qhkjapp.com/x/index.m3u8','https://user:private@h1.qhkjapp.com/x/index.m3u8','javascript:alert(1)'])await test('unsafe URL rejected without any CDN request: '+new URL(raw).protocol,async()=>{const h=setup(raw);await assert.rejects(h.run(),e=>e.code==='UNSUPPORTED');assert.equal(h.calls.length,1);});
+await test('invalid absolute URL becomes explicit upstream data error',async()=>{const h=setup('https://');await assert.rejects(h.run(),e=>e.code==='UPSTREAM_CHANGED');assert.equal(h.calls.length,1);});
+await test('object or blank playback fields cannot become URLs',async()=>{for(const raw of [{url:H1+'/bad/index.m3u8'},'   ']){const h=setup(raw);await assert.rejects(h.run(),e=>e.code==='UPSTREAM_CHANGED');assert.equal(h.calls.length,1);}});
+for(const code of ['CANCELLED','AUTH_REQUIRED','RATE_LIMITED'])await test('URL repair does not swallow '+code,async()=>{const h=setup(H1+'/x/index.m3u8',H3+'/y/index.m3u8',{terminal:code});await assert.rejects(h.run(),e=>e.code===code);assert.equal(h.calls.length,2);});
+await test('genuine 404 on all exact official URLs still fails honestly',async()=>{const h=setup(H1+'/x/index.m3u8',H3+'/y/index.m3u8',{all404:true});await assert.rejects(h.run(),e=>e.code==='UPSTREAM_ERROR');assert.equal(h.calls.length,3);});
+for(const [id,name]of [['270371','suixin-20260911-2362.jpg'],['275369','suixin-20260930-103.png']])await test('report movie '+id+' absolute cover avoids duplicate /data/data',async()=>{const h=setup(H1+'/x/index.m3u8',null,{id,smallpic:'https://ddd.aisheji8.com/data/cover/2026/'+name});const d=await h.api.media.getDetail({id}, {signal:new AbortController().signal});assert.equal(d.cover.url,'https://ddd.aisheji8.com/data/cover_64_2/2026/'+name.replace(/\.[a-z]+$/,'.txt'));assert.ok(!d.cover.url.includes('/data/data/'));assert.equal(d.cover.transform.name,'datauri');});
+await test('relative cover keeps existing datauri path',async()=>{const h=setup(H1+'/x/index.m3u8',null,{smallpic:'/cover/2026/test.jpg'});const d=await h.api.media.getDetail({id:'1'},{});assert.equal(d.cover.url,'https://ddd.aisheji8.com/data/cover_64_2/2026/test.txt');});
+await test('root image base retains required /data directory',async()=>{const h=setup(H1+'/x/index.m3u8',null,{smallpic:'https://ddd.aisheji8.com/data/cover/2026/test.jpg',imageBase:'https://images.fixture.invalid'});const d=await h.api.media.getDetail({id:'1'},{});assert.equal(d.cover.url,'https://images.fixture.invalid/data/cover_64_2/2026/test.txt');});
+for(const [declared,bytes,expected]of [['image/png',[255,216,255,217],'image/jpeg'],['image/jpeg',[137,80,78,71,13,10,26,10],'image/png']])await test('decoded image magic overrides wrong '+declared,async()=>{const api=factory({codec:{utf8Decode:b=>Buffer.from(b).toString('utf8'),base64Decode:s=>new Uint8Array(Buffer.from(s,'base64'))}});const body='data:'+declared+';base64,'+Buffer.from(bytes).toString('base64');const out=api.transformResource({name:'datauri',data:Buffer.from(body)});assert.equal(out.contentType,expected);assert.deepEqual(Array.from(out.data),bytes);});
+console.log(n+' KKAV playback/image URL cases passed (all mocked)');

@@ -20,7 +20,11 @@ function make(id, mode, opts) {
       calls.push(req);
       assert(req.signal===signal,'signal lost');
       const u=req.url;
-      if(id==='mwxk62'&&u.indexOf('/api/movie/1')>=0) return response(req,JSON.stringify({code:0,data:{h264m3u8url:'/path/index.m3u8'}}));
+      if(id==='mwxk62'&&u.indexOf('/api/movie/1')>=0) return response(req,JSON.stringify({code:0,data:{
+        h264m3u8url:opts.absolute?'https://'+first+'/path/index.m3u8':opts.protocolRelative?'//'+first+'/path/index.m3u8':'/path/index.m3u8',
+        h264m3u8url2:opts.absolute||opts.protocolRelative?'https://'+second+'/official-backup/index.m3u8':undefined
+      }}));
+      if(id==='mwxk62') assert(u.indexOf('/https://')<0,'complete playback URL was prefixed again');
       if(id==='avjb'&&u.indexOf('/video/1/test/')>=0) return response(req,'PLAYER_CSRF = "token"');
       if(id==='avjb'&&u.indexOf('/player/spped.php')>=0) return response(req,{defaultKey:'a',sources:[{key:'b',url:'https://'+second+'/path/index.m3u8'},{key:'a',url:'https://'+first+'/path/index.m3u8'}]});
       if(id==='xhamster'&&u.indexOf('/videos/test')>=0) return response(req,'xplayerSettings = '+JSON.stringify({sources:{hls:{h264:{url:'https://'+first+'/path/index.m3u8',fallback:'https://'+second+'/path/index.m3u8'}}}})+';');
@@ -90,6 +94,12 @@ async function test(id,mode,expected,opts) {
   await test(id,'ok','error:CANCELLED',{aborted:true});
   await test(id,'ok','error:CANCELLED',{cancelAtMedia:true});
  }
+ // Both absolute and relative URL forms occur in the real API, including report movies 270371/275369.
+ await test('mwxk62','ok','primary',{absolute:true});
+ await test('mwxk62','network','backup',{absolute:true});
+ await test('mwxk62','encrypted','primary',{absolute:true});
+ await test('mwxk62','ok','primary',{protocolRelative:true});
+ await test('mwxk62','network','backup',{protocolRelative:true});
  // Saved selected KKAV server is validated too; failures still select the other server.
  const selected=make('mwxk62','ok',{serverId:'l1'}); const r=await selected.run();
  assert(r.streams[0].serverId==='l1','explicit selected server not preserved');count++;

@@ -1,7 +1,7 @@
 export const meta = {
   id: 'mwxk62',
   name: 'KKAV',
-  version: '1.1.4',
+  version: '1.1.5',
   protocol: 1,
   description: 'KKAV（入口 62mwxk.com 是跳板页，真实域名会变，插件自动解析）：点播源。2026-11-23 站点已迁移到新版 H5 平台（uni-app + /api 接口，响应为 ENC3 XOR 封包），本版按新接口重写：分类 /movie/tags、列表与搜索 /movie/list、首页 /movie/home_sections、详情 /movie/{id}。封面走 cover_64_2/<路径>.txt（data URI 文本，插件解包）；注意 /config/ini 里的 tupath 是已失效的占位域名（DNS 不存在），封面基址改为探测可用者，兜底用仍在服务的旧图床。播放仍走原来的 m3u8 节点（AES-128 加密分片，由播放器按 m3u8 自行解密）。',
   author: 'community',
@@ -250,13 +250,18 @@ export default function (hg) {
     if (!raw) return undefined;
     let p = raw.replace(/^https?:\/\/[^/]+/i, '').split('?')[0].split('#')[0];
     if (!p) return undefined;
+    const base = String(tupath || FALLBACK_TUPATH).replace(/\/+$/, '');
+    let prefix;
+    try { prefix = new URL(base).pathname.replace(/\/+$/, ''); } catch (_) { return undefined; }
+    p = '/' + p.replace(/^\/+/, '');
+    // 完整封面地址已含 /data 时，不能与图床基址再拼成 /data/data/。
+    if (prefix && (p === prefix || p.indexOf(prefix + '/') === 0)) p = p.slice(prefix.length);
     p = p.replace(/\/cover\//i, '/cover_64_2/');
     const segs = p.split('/').filter(Boolean);
     if (segs.length && segs[0].toLowerCase() === 'cover') segs[0] = 'cover_64_2';
     if (!segs.length) return undefined;
     let path = segs.join('/');
     path = /\.[a-z0-9]+$/i.test(path) ? path.replace(/\.[a-z0-9]+$/i, '.txt') : path + '.txt';
-    const base = String(tupath || FALLBACK_TUPATH).replace(/\/+$/, '');
     return { url: base + '/' + path, transform: { type: 'plugin', name: 'datauri' } };
   }
 
@@ -330,7 +335,7 @@ export default function (hg) {
     const mid = String(id || '').replace(/[^0-9]/g, '');
     if (!mid) fail('INVALID_ARGUMENT', '无效的视频 ID');
     const res = await api('/movie/' + mid, ctx, { timeoutMs: 15000 });
-    if (!res.data || !res.data.h264m3u8url) fail('UPSTREAM_CHANGED', '未找到播放地址');
+    if (!res.data || (!res.data.h264m3u8url && !res.data.h264m3u8url2)) fail('UPSTREAM_CHANGED', '未找到播放地址');
     return res.data;
   }
 
@@ -473,25 +478,37 @@ export default function (hg) {
         const d = await detailData(params && (params.mediaId || params.episodeId), ctx);
         const rels = [];
         [d.h264m3u8url, d.h264m3u8url2].forEach(function (u) {
-          if (u && rels.indexOf(u) < 0) rels.push(u);
+          if (typeof u === 'string' && u.trim() && rels.indexOf(u.trim()) < 0) rels.push(u.trim());
         });
         if (!rels.length) fail('UPSTREAM_CHANGED', '未找到播放地址');
         let line = M3U8_LINES[0];
         for (let i = 0; i < M3U8_LINES.length; i++) if (M3U8_LINES[i].id === params.serverId) line = M3U8_LINES[i];
-        const streams = [];
-        const push = function (origin, rel, label) {
-          streams.push({
-            url: origin + (rel.charAt(0) === '/' ? rel : '/' + rel),
-            kind: 'media', format: 'hls', codec: 'h264',
-            label: label, height: 720,
-            serverId: M3U8_LINES.filter(function (l) { return l.origin === origin; })[0].id,
-            headers: headers(),
-          });
+        const streams = [], seen = {};
+        const push = function (base, raw) {
+          raw = String(raw || '').trim();
+          if (!raw) return;
+          // 详情既会返回 /data/...，也会返回完整 HTTPS 地址；不能拼成 CDN/https://CDN/...。
+          let target;
+          try { target = new URL(raw.indexOf('//') === 0 ? 'https:' + raw : raw, base + '/'); }
+          catch (_) { fail('UPSTREAM_CHANGED', '站点返回了无效播放地址'); }
+          if (target.protocol !== 'https:' || target.username || target.password) fail('UNSUPPORTED', '播放地址必须为不含凭据的 HTTPS 地址');
+          if (seen[target.href]) return;
+          seen[target.href] = true;
+          const declared = M3U8_LINES.filter(function (l) { return l.origin === target.origin; })[0];
+          const st = { url: target.href, kind: 'media', format: 'hls', codec: 'h264',
+            label: '720P' + (declared ? ' · ' + declared.label : ''), height: 720, headers: headers() };
+          if (declared) st.serverId = declared.id;
+          streams.push(st);
         };
-        rels.forEach(function (rel, i) { push(line.origin, rel, i === 0 ? '720P' : '720P · 线路' + (i + 1)); });
-        M3U8_LINES.forEach(function (l) {
-          if (l.id === line.id) return;
-          push(l.origin, rels[0], '720P · ' + l.label + '（备用）');
+        // 完整地址保持站点给出的域名与路径；相对地址才使用现有的主备节点。
+        rels.forEach(function (raw) {
+          push(line.origin, raw);
+          if (!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(String(raw).trim())) {
+            M3U8_LINES.forEach(function (l) { if (l.id !== line.id) push(l.origin, raw); });
+          }
+        });
+        if (params.serverId) streams.sort(function (a, b) {
+          return (a.serverId === params.serverId ? 0 : 1) - (b.serverId === params.serverId ? 0 : 1);
         });
         const verified = await verifiedHls(streams, ctx);
         return { streams: verified, servers: M3U8_LINES.map(function (l) { return { id: l.id, label: l.label }; }) };
@@ -511,7 +528,12 @@ export default function (hg) {
       const m = text.match(/^data:([^;,]+);base64,([\s\S]*)$/);
       if (!m) return { data: params.data };
       const b64 = m[2].replace(/[^A-Za-z0-9+/=]/g, '');
-      return { data: hg.codec.base64Decode(b64), contentType: m[1].replace('jpg', 'jpeg') };
+      const data = hg.codec.base64Decode(b64);
+      let contentType = m[1].replace('jpg', 'jpeg');
+      // 现场存在标成 image/png 的 JPEG，按解包后的字节纠正类型。
+      if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255) contentType = 'image/jpeg';
+      else if (data.length >= 8 && data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71 && data[4] === 13 && data[5] === 10 && data[6] === 26 && data[7] === 10) contentType = 'image/png';
+      return { data: data, contentType: contentType };
     },
   };
 }

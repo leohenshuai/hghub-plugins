@@ -5,6 +5,8 @@ function packet(data){const nonce='qjs-fixture';const b=Buffer.from(JSON.stringi
 const card={movieid:123,Topic:'中文测试',smallpic:'/cover/2026/test.jpg'};
 const packets={tags:packet({code:0,data:[{category:'video',categoryShow:'分类',tags:[{id:26,name:'test'}]}]}),home:packet({code:0,data:[{tagid:26,tagname:'测试',movies:[card]}]}),list:packet({code:0,data:[card],total:30})};
 const program=`const SOURCE=${JSON.stringify(source)};const PACKETS=${JSON.stringify(packets)};\n`+String.raw`
+// Fixture shim: this suite only needs the pathname of an absolute HTTPS image base.
+globalThis.URL=class{constructor(value){const m=String(value).match(/^https?:\/\/[^/?#]+([^?#]*)/);if(!m)throw Error('invalid URL');this.pathname=m[1]||'/';}};
 const factory=new Function(SOURCE.replace('export const meta =','const meta =').replace('export default function (hg)','function factory(hg)')+';return factory;')();
 const OLD='https://www.57hqky.com',NEW='https://www.53fuwk.com',ENTRY='https://62mwxk.com';
 const redirect="<script>eval(decodeURIComponent('url2%2Epush%28%2253fuwk%2Ecom%22%29%3B'))</script>";
