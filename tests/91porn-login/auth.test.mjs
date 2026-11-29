@@ -90,4 +90,5 @@ await test('late signed profile cannot reappear after logout',async()=>{
  release({ok:true,status:200,data:signed,url:MIRROR+'/index.php'});
  await assert.rejects(old,e=>e.code==='CANCELLED');assert.ok(!h.store.has(KEY));
 });
+await test('remaining login form rejects stale logout marker',async()=>{const h=setup({forcePage:signed+'<form id="loginForm"><input name="username"></form>'});await assert.rejects(h.api.auth.submit({methodId:'web-mirror'},ctx),e=>e.code==='AUTH_INVALID');assert.ok(!h.store.has(KEY));});
 console.log(n+' 91porn login contract cases passed (mocked; not real account validation)');

@@ -340,6 +340,8 @@ export default function (hg) {
 
   function accountState(html, base) {
     const doc = hg.html.parse(html);
+    // 页面仍带登录表单时不能仅凭残留的退出链接宣称已登录。
+    if (doc.first('form#loginForm')) return null;
     // 不能用 CLIPSHARE 是否存在来判登录：游客打开登录页时也会拿到它。
     // 必须由同源正文中的真实退出链接确认；脚本/注释中的样板不参与。
     const anchors = doc.select('a[href*="logout.php"], a[href*="login.php"]');
