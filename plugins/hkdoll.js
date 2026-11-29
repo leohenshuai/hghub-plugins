@@ -1,7 +1,7 @@
 export const meta = {
   id: 'hkdoll',
   name: '玩偶姐姐',
-  version: '1.0.6',
+  version: '1.0.7',
   protocol: 1,
   description: '玩偶姐姐：分类、搜索、详情与 XOR 解密播放。',
   author: 'community',
@@ -155,14 +155,26 @@ export default function (hg) {
     function retryable(e) {
       return e && ['NETWORK', 'TIMEOUT', 'UPSTREAM_ERROR', 'UPSTREAM_CHANGED'].indexOf(e.code) >= 0;
     }
-    async function request(url, st, bytes) {
+    async function request(url, st, bytes, stage) {
       cancelled();
       if (!/^https:\/\//i.test(url)) throw new hg.PluginError('NETWORK', '播放资源不是 HTTPS');
       const left = deadline - Date.now();
       if (left <= 0) throw new hg.PluginError('TIMEOUT', '播放线路预检超时');
-      const res = await hg.http.fetch({ url: url, headers: Object.assign({}, st.headers, bytes ? { Range: 'bytes=0-1023' } : {}),
-        responseType: bytes ? 'bytes' : 'text', timeoutMs: Math.min(4000, left),
-        maxBytes: bytes ? 2 * 1024 * 1024 : 256 * 1024, retry: 0, signal: ctx && ctx.signal });
+      let res;
+      try {
+        res = await hg.http.fetch({ url: url, headers: Object.assign({}, st.headers, bytes ? { Range: 'bytes=0-1023' } : {}),
+          responseType: bytes ? 'bytes' : 'text', timeoutMs: Math.min(4000, left),
+          maxBytes: bytes ? 2 * 1024 * 1024 : 256 * 1024, retry: 0, signal: ctx && ctx.signal });
+      } catch (e) {
+        cancelled();
+        // 宿主的 NETWORK 可能是代理、网络或 TLS；没有证书证据时不能断言过期。
+        // 仅补充失败资源位置，不吞取消、鉴权、锁定、限流或未知错误，也不泄露查询参数。
+        if (!e || ['NETWORK', 'TIMEOUT'].indexOf(e.code) < 0) throw e;
+        const host = new URL(url).hostname;
+        throw new hg.PluginError(e.code, '站点播放 CDN（' + host + '）' + stage +
+          (e.code === 'TIMEOUT' ? '请求超时' : '连接失败（网络、代理或 TLS 校验）') +
+          '；目录/详情可用不代表播放 CDN 可用，未返回可播放流');
+      }
       cancelled();
       if (res.url && !/^https:\/\//i.test(res.url)) throw new hg.PluginError('NETWORK', '播放资源重定向到非 HTTPS');
       if (res.status === 401) throw new hg.PluginError('AUTH_REQUIRED', '播放资源需要登录');
@@ -172,7 +184,7 @@ export default function (hg) {
     }
     async function check(st, url, depth) {
       if (depth > 3) throw new hg.PluginError('UPSTREAM_CHANGED', '播放清单嵌套过深');
-      const res = await request(url, st, false);
+      const res = await request(url, st, false, '清单');
       const body = typeof res.data === 'string' ? res.data.trim() : '';
       if (!/^#EXTM3U(?:\s|$)/.test(body)) throw new hg.PluginError('UPSTREAM_CHANGED', '播放地址未返回 HLS 清单');
       const base = res.url || url, lines = body.split(/\r?\n/);
@@ -192,10 +204,10 @@ export default function (hg) {
       if (!segment) throw new hg.PluginError('UPSTREAM_CHANGED', '播放清单没有媒体资源');
       if (master) return check(st, segment, depth + 1);
       if (key) {
-        const kr = await request(key, st, true);
+        const kr = await request(key, st, true, '密钥');
         if (!kr.data || kr.data.length !== 16) throw new hg.PluginError('UPSTREAM_CHANGED', 'HLS 密钥长度异常');
       }
-      const sr = await request(segment, st, true), data = sr.data;
+      const sr = await request(segment, st, true, '首片'), data = sr.data;
       if (!data || !data.length) throw new hg.PluginError('UPSTREAM_CHANGED', 'HLS 分片为空');
       // 拦截常见的 200 停放/验证页；不把一次取样当作完整解码证明。
       if (!encrypted) {

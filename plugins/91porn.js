@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.0.3',
+  version: '1.0.4',
   protocol: 1,
   description: '91porn（含镜像 sp2026.com，可在线路中切换）：分类、搜索、详情与 MP4 播放。',
   author: 'community',
@@ -284,7 +284,17 @@ export default function (hg) {
       if (!res.ok) return '';
       const j = JSON.parse(String(res.data || '').trim());
       return j && typeof j.u === 'string' ? j.u : '';
-    } catch (e) { return ''; }
+    } catch (e) { if (e && ['CANCELLED', 'AUTH_REQUIRED', 'AUTH_EXPIRED', 'CONTENT_LOCKED'].indexOf(e.code) >= 0) throw e; return ''; }
+  }
+
+  // 游客可访问作品页，但新片播放器会被登录提示替换；不能报“解析器失效”。
+  // 只检查可见正文，避免注释或脚本中的模板字符串误锁正常影片。
+  function playbackRestriction(html) {
+    const visible = clean(String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '').replace(/<[^>]*>/g, ' '));
+    if (/最新视频仅限登录用户观看|游客可以观看\s*\d+\s*天前的视频/.test(visible)) {
+      return '该新片仅限站点登录用户观看；本插件当前为游客模式，请选择发布满 3 天的影片';
+    }
+    return '';
   }
 
   function guessFormat(url) { return /\.m3u8(\?|$)/i.test(url) ? 'hls' : 'progressive'; }
@@ -369,6 +379,7 @@ export default function (hg) {
         if (!vk) fail('INVALID_ARGUMENT', '缺少作品 ID');
         const html = await fetchHtml(videoUrl(vk), ctx);
         const title = parseTitle(html) || vk;
+        const restriction = playbackRestriction(html);
         const detail = {
           id: vk,
           title,
@@ -376,7 +387,7 @@ export default function (hg) {
           playlists: [{
             id: 'main',
             label: '默认',
-            episodes: [{ id: vk, index: 1, episodeNumber: 1, label: '播放' }],
+            episodes: [{ id: vk, index: 1, episodeNumber: 1, label: '播放', ...(restriction ? { locked: true, lockReason: restriction } : {}) }],
           }],
         };
         const poster = html.match(/poster="([^"]+)"/);
@@ -389,6 +400,8 @@ export default function (hg) {
         if (!vk) fail('INVALID_ARGUMENT', '缺少分集 ID');
         const pageUrl = videoUrl(vk);
         const html = await fetchHtml(pageUrl, ctx);
+        const restriction = playbackRestriction(html);
+        if (restriction) fail('AUTH_REQUIRED', restriction);
         if (/class="video-container"/.test(html) === false && /player_one/.test(html) === false) {
           fail('NOT_FOUND', '视频不存在或已被删除');
         }

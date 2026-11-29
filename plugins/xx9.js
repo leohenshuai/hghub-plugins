@@ -1,7 +1,7 @@
 export const meta = {
   id: 'xx9',
   name: '主播视频',
-  version: '1.0.4',
+  version: '1.0.5',
   protocol: 1,
   description: '主播视频（xx9.com）：点播源。分类、搜索、专题、详情与 HLS 播放。接口为 AES-ECB 加密网关（密钥按时间戳尾数轮换），自动获取 jwtToken 与游客 accessToken；封面为单字节 XOR 加密。',
   author: 'community',
@@ -43,6 +43,18 @@ export default function (hg) {
     throw new hg.PluginError(code, message, extra);
   }
 
+  // 只有可恢复的线路/上游故障可降级；取消、登录、付费、限流等必须交还宿主。
+  function rethrowTerminal(error, ctx) {
+    if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '请求已取消');
+    if (error && error.code && !/^(NETWORK|TIMEOUT|UPSTREAM_ERROR|UPSTREAM_CHANGED)$/.test(String(error.code))) throw error;
+  }
+
+  function remainingTimeout(ctx, limit) {
+    const remaining = ctx && ctx._playbackDeadline ? ctx._playbackDeadline - Date.now() : limit;
+    if (remaining <= 0) fail('TIMEOUT', '播放解析已达到总时间预算，请稍后重试');
+    return Math.min(limit, remaining);
+  }
+
   function apiHeaders(jwt, token) {
     const h = {
       Accept: 'application/json, text/plain, */*',
@@ -75,7 +87,7 @@ export default function (hg) {
     if (cached) { apiBase = cached; return apiBase; }
     for (let i = 0; i < POOL_URLS.length; i++) {
       try {
-        const res = await hg.http.fetch({ url: POOL_URLS[i], headers: { 'User-Agent': UA }, responseType: 'text', timeoutMs: 8000, signal: ctx && ctx.signal });
+        const res = await hg.http.fetch({ url: POOL_URLS[i], headers: { 'User-Agent': UA }, responseType: 'text', timeoutMs: remainingTimeout(ctx, 8000), signal: ctx && ctx.signal });
         if (!res.ok) continue;
         const m = String(res.data).match(/"result"\s*:\s*"(https:\/\/[^"]+?)\/?"/);
         if (m) {
@@ -83,7 +95,7 @@ export default function (hg) {
           await hg.storage.set('apiBase', apiBase, { ttlSec: 6 * 3600 });
           return apiBase;
         }
-      } catch (_) {}
+      } catch (error) { rethrowTerminal(error, ctx); }
     }
     apiBase = API_HOSTS[0];
     return apiBase;
@@ -102,7 +114,7 @@ export default function (hg) {
       headers: apiHeaders(opts && opts.jwt, opts && opts.token),
       body: { json: { data: encrypt(inner, t), time: t } },
       responseType: 'text',
-      timeoutMs: 15000,
+      timeoutMs: remainingTimeout(ctx, 15000),
       credentials: 'omit',
       signal: ctx && ctx.signal,
     });
@@ -196,7 +208,7 @@ export default function (hg) {
         }
         if (out.length) lines = out;
       } catch (_) {}
-    } catch (_) {}
+    } catch (error) { rethrowTerminal(error, ctx); }
     cfgMem = { pic: pic, lines: lines };
     await hg.storage.set('config', cfgMem, { ttlSec: 6 * 3600 });
     return cfgMem;
@@ -299,16 +311,21 @@ export default function (hg) {
     return vod;
   }
 
-  // 探测线路：并行请求各线路「清单 → 密钥 → 首个分片」，全部通过才算可用；取最先通过的。结果缓存 10 分钟。
-  // （2026-11-19 实测：同一时刻各线路好坏不同且会变，国线1/国线4 曾出现清单可取、分片 CDN 连不上 → 黑屏）
+  // 探测线路：并行请求各线路「清单 → 密钥 → 首个分片」，全部通过才算可用；取最先通过的。成功线路缓存 1 分钟并在复用前重检。
+  // 长片清单可达 245KB/1610 片，实测完整下载 5.06 秒，原 5 秒总超时会把真实可播线路误判为坏线。
   let lineCache = null;
   async function grab(url, type, ctx, range) {
     const h = mediaHeaders();
     if (range) h.Range = 'bytes=0-1023';
+    const timeoutMs = remainingTimeout(ctx, type === 'text' ? 10000 : 5000);
+    if (!/^https:\/\//i.test(url)) return null;
     try {
-      const r = await hg.http.fetch({ url, headers: h, responseType: type, timeoutMs: 5000, signal: ctx && ctx.signal });
+      const r = await hg.http.fetch({ url, headers: h, responseType: type, timeoutMs: timeoutMs, signal: ctx && ctx.signal });
+      if (r.status === 401) fail('AUTH_REQUIRED', '播放节点要求登录');
+      if (r.status === 429) fail('RATE_LIMITED', '播放节点请求过于频繁，请稍后再试');
+      if (r.url && !/^https:\/\//i.test(r.url)) return null;
       return r.ok || r.status === 206 ? r.data : null;
-    } catch (_) { return null; }
+    } catch (error) { rethrowTerminal(error, ctx); return null; }
   }
   function resolveRef(ref, base) {
     if (/^https?:/i.test(ref)) return ref;
@@ -325,22 +342,24 @@ export default function (hg) {
     const rs = await Promise.all(jobs);
     return rs.length > 0 && rs.every(Boolean);
   }
-  async function pickLine(cfg, path, ctx) {
+  async function pickLine(cfg, path, ctx, skipSid) {
     // 线路状态会变（有些 HTTPS 节点会重定向到 HTTP，被宿主安全策略拒绝）。
     // 旧逻辑把失败的线路缓存 10 分钟，且无线路通过时仍盲目返回 0，造成播放黑屏。
-    if (lineCache && lineCache.at > Date.now() - 60 * 1000 && lineCache.sid < cfg.lines.length) {
+    if (lineCache && skipSid == null && lineCache.at > Date.now() - 60 * 1000 && lineCache.sid < cfg.lines.length) {
       if (await lineWorks(cfg.lines[lineCache.sid].line + path, ctx)) return lineCache.sid;
+      skipSid = lineCache.sid;
       lineCache = null;
     }
-    const n = cfg.lines.length;
-    const winner = await new Promise(function (resolve) {
+    const n = cfg.lines.length - (Number.isInteger(skipSid) && skipSid >= 0 && skipSid < cfg.lines.length ? 1 : 0);
+    const winner = await new Promise(function (resolve, reject) {
       let left = n;
       if (!n) resolve(-1);
       cfg.lines.forEach(function (l, i) {
+        if (i === skipSid) return;
         lineWorks(l.line + path, ctx).then(function (ok) {
           if (ok) resolve(i);
           if (--left === 0) resolve(-1);
-        }, function () { if (--left === 0) resolve(-1); });
+        }, reject);
       });
     });
     if (winner >= 0) { lineCache = { sid: winner, at: Date.now() }; return winner; }
@@ -439,6 +458,8 @@ export default function (hg) {
       },
 
       async resolvePlayback(params, ctx) {
+        // 含入口、配置、详情与两轮线路探测共用 25 秒，给宿主 30 秒上限留余量。
+        ctx = Object.assign({}, ctx || {}, { _playbackDeadline: Date.now() + 25000 });
         const id = params && params.mediaId;
         if (!id) fail('INVALID_ARGUMENT', '缺少视频 ID');
         const cfg = await config(ctx);
@@ -454,7 +475,7 @@ export default function (hg) {
         // 未指定线路时，按顺序探测每条线路「清单 → 首个密钥」，第一个全通的作默认；其余线路依次作为备用流返回。
         // App 会带上它记住的 serverId（上次用过的线路），而线路好坏会变：即便指定了线路，也先验证它能播，不行就自动换到能播的。
         if (!Number.isFinite(sid) || sid < 0 || sid >= cfg.lines.length) sid = await pickLine(cfg, path, ctx);
-        else if (!(await lineWorks(cfg.lines[sid].line + path, ctx))) sid = await pickLine(cfg, path, ctx);
+        else if (!(await lineWorks(cfg.lines[sid].line + path, ctx))) sid = await pickLine(cfg, path, ctx, sid);
         const order = [sid].concat(cfg.lines.map(function (_, i) { return i; }).filter(function (i) { return i !== sid; }));
         return {
           streams: order.map(function (i) {
