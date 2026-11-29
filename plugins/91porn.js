@@ -1,12 +1,13 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.0.4',
+  version: '1.1.0',
   protocol: 1,
-  description: '91porn（含镜像 sp2026.com，可在线路中切换）：分类、搜索、详情与 MP4 播放。',
+  description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
   kind: 'source',
   mature: true,
+  features: ['webview'],
   linkDomains: ['91porn.com', 'sp2026.com'],
   defaultHeaders: {
     Referer: 'https://91porn.com/',
@@ -38,8 +39,18 @@ const CATEGORIES = [
 export default function (hg) {
   // 主站若返回 403，自动切到已配置的 sp2026 镜像；报告 2026-11-27 实测主站 403、镜像 200。
   // endpoint.current 仍保留用户所选线路，自动切换只在本次插件实例内生效。
-  let autoOrigin = '';
+  let autoOrigin = '', accountOriginMem = '', accountEpoch = 0;
+  const ACCOUNT_ORIGIN = '91porn:accountOrigin:v1';
+  function knownOrigin(value) { return value === SITE || value === MIRROR; }
+  async function accountOrigin() {
+    // 这里只保存选中的账号站点，不读取/复制密码或宿主隔离 Cookie。
+    if (!hg.storage || !hg.storage.get) return accountOriginMem;
+    const saved = await hg.storage.get(ACCOUNT_ORIGIN);
+    accountOriginMem = knownOrigin(saved) ? saved : '';
+    return accountOriginMem;
+  }
   function origin() {
+    if (accountOriginMem) return accountOriginMem;
     if (autoOrigin) return autoOrigin;
     const cur = hg.endpoint && hg.endpoint.current;
     if (cur && typeof cur.url === 'string' && cur.url) return cur.url.replace(/\/$/, '');
@@ -47,7 +58,7 @@ export default function (hg) {
   }
 
   // 免责声明页只是一个链接，index.php / v.php 可直接访问；语言靠 Cookie language=cn_CN 切到简体中文标题。
-  // 不用 Cookie 罐（credentials: omit），保证显式 Cookie 不被罐内会话 Cookie 覆盖，且各线路行为一致。
+  // 游客仍显式选择语言；登录后必须去掉显式 Cookie，否则会覆盖宿主的网页登录会话。
   function headers() {
     return { 'User-Agent': UA, Referer: origin() + '/' };
   }
@@ -61,8 +72,12 @@ export default function (hg) {
   }
 
   async function request(url, ctx, extra) {
+    const saved = await accountOrigin();
+    const target = new URL(url);
+    const useAccount = (saved && target.origin === saved) || (extra && extra.account === true && knownOrigin(target.origin));
     const h = headers();
-    h.Cookie = 'language=cn_CN';
+    if (useAccount) h['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
+    else h.Cookie = 'language=cn_CN';
     if (extra && extra.referer) h.Referer = extra.referer;
     if (extra && extra.contentType) h['Content-Type'] = extra.contentType;
     const req = {
@@ -71,7 +86,7 @@ export default function (hg) {
       responseType: 'text',
       timeoutMs: extra && extra.timeoutMs ? extra.timeoutMs : 15000,
       retry: extra && extra.retry !== undefined ? extra.retry : 1,
-      credentials: 'omit',
+      credentials: useAccount ? 'include' : 'omit',
       maxBytes: 8 * 1024 * 1024,
       signal: ctx && ctx.signal,
     };
@@ -84,13 +99,15 @@ export default function (hg) {
     let parsed;
     try { parsed = new URL(url); } catch (_) { return (await request(url, ctx)).data; }
     const known = [SITE, MIRROR];
-    const source = parsed.origin;
+    const loggedInOrigin = await accountOrigin();
+    const source = loggedInOrigin && known.indexOf(parsed.origin) >= 0 ? loggedInOrigin : parsed.origin;
     if (known.indexOf(source) < 0) {
       const res = await request(url, ctx);
       if (!res.ok) fail('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）');
       return res.data;
     }
-    const candidates = [source].concat(known.filter(function (o) { return o !== source; }));
+    // 登录状态按精确 origin 隔离；坏站不能静默降级到另一个站的游客页面。
+    const candidates = loggedInOrigin ? [source] : [source].concat(known.filter(function (o) { return o !== source; }));
     let lastError;
     for (let i = 0; i < candidates.length; i++) {
       if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
@@ -292,7 +309,7 @@ export default function (hg) {
   function playbackRestriction(html) {
     const visible = clean(String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '').replace(/<[^>]*>/g, ' '));
     if (/最新视频仅限登录用户观看|游客可以观看\s*\d+\s*天前的视频/.test(visible)) {
-      return '该新片仅限站点登录用户观看；本插件当前为游客模式，请选择发布满 3 天的影片';
+      return accountOriginMem ? '站点仍要求登录，请在插件账号中重新登录当前站点后重试' : '该新片仅限登录用户观看，请到插件账号登录；游客可观看发布满 3 天的影片';
     }
     return '';
   }
@@ -321,7 +338,85 @@ export default function (hg) {
     return h;
   }
 
+  function accountState(html, base) {
+    const doc = hg.html.parse(html);
+    // 不能用 CLIPSHARE 是否存在来判登录：游客打开登录页时也会拿到它。
+    // 必须由同源正文中的真实退出链接确认；脚本/注释中的样板不参与。
+    const anchors = doc.select('a[href*="logout.php"], a[href*="login.php"]');
+    for (let i = 0; i < anchors.length; i++) {
+      let link;
+      try { link = new URL(anchors[i].attr('href'), base + '/'); } catch (_) { continue; }
+      if (link.origin === base && /^\/logout\.php\/?$/.test(link.pathname)) {
+        return { id: base, name: '91porn 已登录', description: '账号站点：' + new URL(base).hostname + '；会话仅用于该站点' };
+      }
+    }
+    if (doc.first('form#loginForm') || anchors.some(function (a) {
+      try { const u = new URL(a.attr('href'), base + '/'); return u.origin === base && u.pathname === '/login.php'; } catch (_) { return false; }
+    })) return null;
+    fail('UPSTREAM_CHANGED', '无法确认站点登录状态，请勿把空白页或验证页当作登录成功');
+  }
+
+  async function readAccount(base, ctx) {
+    const res = await request(base + '/index.php', ctx, { account: true, referer: base + '/', timeoutMs: 10000, retry: 0 });
+    if (res.status === 401) return null;
+    if (res.status === 429) fail('RATE_LIMITED', '查询账号过于频繁，请稍后再试');
+    if (!res.ok) fail(res.status === 403 ? 'INTERACTION_REQUIRED' : 'UPSTREAM_ERROR', '站点账号页面暂不可用，请稍后重试或重新网页登录');
+    if (res.url && new URL(res.url).origin !== base) fail('AUTH_INVALID', '账号确认页面发生跨站跳转，请在同一站点重新登录');
+    return accountState(String(res.data || ''), base);
+  }
+
   return {
+    auth: {
+      getMethods() {
+        return { methods: [
+          { id: 'web-mirror', label: '镜像站网页登录（sp2026.com，验证码在网页完成）' },
+          { id: 'web-main', label: '主站网页登录（91porn.com）' },
+        ], registerUrl: MIRROR + '/signup.php' };
+      },
+      async submit(params, ctx) {
+        const id = params && params.methodId;
+        const base = id === 'web-main' ? SITE : id === 'web-mirror' ? MIRROR : '';
+        if (!base) fail('INVALID_ARGUMENT', '未知登录方式');
+        if (!hg.env || !Array.isArray(hg.env.features) || hg.env.features.indexOf('webview') < 0 || !hg.webview || typeof hg.webview.open !== 'function') {
+          fail('UNSUPPORTED', '当前 App 不支持内置网页登录，请安装带 iOS 登录入口的新版 HGhub；游客播放不受影响');
+        }
+        const epoch = ++accountEpoch;
+        await hg.webview.open({ url: base + '/login.php', title: '91porn 登录 · ' + new URL(base).hostname,
+          doneWhen: { urlPrefix: base + '/index.php', cookieNames: ['CLIPSHARE'] }, timeoutSec: 600 });
+        if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '登录已取消');
+        const user = await readAccount(base, ctx);
+        if (epoch !== accountEpoch || (ctx && ctx.signal && ctx.signal.aborted)) fail('CANCELLED', '账号操作已更新，请重试');
+        if (!user) fail('AUTH_INVALID', '站点尚未确认登录，请在网页完成用户名、密码及验证码后再点完成');
+        // 确认成功后才改变正在使用的账号站点；取消不会改之前的选择。
+        await hg.storage.set(ACCOUNT_ORIGIN, base);
+        accountOriginMem = base; autoOrigin = '';
+        return { status: 'ok', user: user };
+      },
+      async getProfile(params, ctx) {
+        const epoch = accountEpoch;
+        const base = await accountOrigin();
+        if (!base) return null;
+        const user = await readAccount(base, ctx);
+        if (epoch !== accountEpoch) fail('CANCELLED', '账号操作已更新，请重试');
+        if (user) return user;
+        await hg.storage.delete(ACCOUNT_ORIGIN); accountOriginMem = ''; autoOrigin = '';
+        fail('AUTH_EXPIRED', '91porn 登录已失效，请在插件账号中重新登录');
+      },
+      async logout(params, ctx) {
+        accountEpoch++;
+        const base = await accountOrigin();
+        try {
+          if (base) await request(base + '/logout.php', ctx, { account: true, referer: base + '/', timeoutMs: 5000, retry: 0 });
+        } catch (_) { /* 站点离线也必须完成本地退出 */ }
+        let cleanupError;
+        for (const site of [SITE, MIRROR]) {
+          try { await hg.cookies.clear({ url: site + '/' }); } catch (e) { cleanupError = cleanupError || e; }
+        }
+        try { await hg.storage.delete(ACCOUNT_ORIGIN); } catch (e) { cleanupError = cleanupError || e; }
+        accountOriginMem = ''; autoOrigin = '';
+        if (cleanupError) throw cleanupError;
+      },
+    },
     endpoints: {
       list() {
         return [
@@ -398,16 +493,18 @@ export default function (hg) {
       async resolvePlayback(params, ctx) {
         const vk = viewkeyOf((params && (params.episodeId || params.mediaId)) || '');
         if (!vk) fail('INVALID_ARGUMENT', '缺少分集 ID');
+        // 应用重启后先恢复账号站点，再构造页面 URL 和 /vlk.php 的同源 Referer。
+        await accountOrigin();
         const pageUrl = videoUrl(vk);
         const html = await fetchHtml(pageUrl, ctx);
         const restriction = playbackRestriction(html);
-        if (restriction) fail('AUTH_REQUIRED', restriction);
+        if (restriction) fail(accountOriginMem ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED', restriction);
         if (/class="video-container"/.test(html) === false && /player_one/.test(html) === false) {
           fail('NOT_FOUND', '视频不存在或已被删除');
         }
         const urls = [];
         // 1) 真实地址：页面脚本在用户交互后 POST /vlk.php 取得（strencode 里的是带旧签名的兜底地址）
-        const real = await vlkUrl(html, pageUrl, ctx);
+        const real = await vlkUrl(html, videoUrl(vk), ctx);
         if (real) urls.push(real);
         // 2) 兜底：strencode2(escape) 解码 + 注释里的 <source>
         const fb = decodeStrencode(html);
