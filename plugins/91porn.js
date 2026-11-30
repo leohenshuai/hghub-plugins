@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.1',
+  version: '1.1.2',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -307,8 +307,12 @@ export default function (hg) {
   // 游客可访问作品页，但新片播放器会被登录提示替换；不能报“解析器失效”。
   // 只检查可见正文，避免注释或脚本中的模板字符串误锁正常影片。
   function playbackRestriction(html) {
-    const visible = clean(String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '').replace(/<[^>]*>/g, ' '));
-    if (/最新视频仅限登录用户观看|游客可以观看\s*\d+\s*天前的视频|最新影片僅限登[錄入]用戶|遊客可以觀看\s*\d+\s*天前|new videos are for logged[- ]in members only|guests can watch videos older than\s+\d+\s+days/i.test(visible)) {
+    const markup = String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    const visible = clean(markup.replace(/<[^>]*>/g, ' '));
+    // 文案会随站点会话语言变化；限制提示块稳定地同时给出登录和注册链接。
+    // 必须在同一个短的 <b> 块内出现，避免把页头登录和其他位置注册链接误合并。
+    const loginGate = /<b\b[^>]*>(?=[\s\S]{0,900}<a\b[^>]*href\s*=\s*["']?[^>"'\s]*login\.php)(?=[\s\S]{0,900}<a\b[^>]*href\s*=\s*["']?[^>"'\s]*signup\.php)[\s\S]{0,900}<\/b\s*>/i.test(markup);
+    if (loginGate || /最新视频仅限登录用户观看|游客可以观看\s*\d+\s*天前的视频|最新影片僅限登[錄入]用戶|遊客可以觀看\s*\d+\s*天前|new videos are for logged[- ]in members only|guests can watch videos older than\s+\d+\s+days/i.test(visible)) {
       return accountOriginMem ? '站点仍要求登录，请在插件账号中重新登录当前站点后重试' : '该新片仅限登录用户观看，请到插件账号登录；游客可观看发布满 3 天的影片';
     }
     return '';
