@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.0',
+  version: '1.1.1',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -308,7 +308,7 @@ export default function (hg) {
   // 只检查可见正文，避免注释或脚本中的模板字符串误锁正常影片。
   function playbackRestriction(html) {
     const visible = clean(String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '').replace(/<[^>]*>/g, ' '));
-    if (/最新视频仅限登录用户观看|游客可以观看\s*\d+\s*天前的视频/.test(visible)) {
+    if (/最新视频仅限登录用户观看|游客可以观看\s*\d+\s*天前的视频|最新影片僅限登[錄入]用戶|遊客可以觀看\s*\d+\s*天前|new videos are for logged[- ]in members only|guests can watch videos older than\s+\d+\s+days/i.test(visible)) {
       return accountOriginMem ? '站点仍要求登录，请在插件账号中重新登录当前站点后重试' : '该新片仅限登录用户观看，请到插件账号登录；游客可观看发布满 3 天的影片';
     }
     return '';

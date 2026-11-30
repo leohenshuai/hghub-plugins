@@ -1,7 +1,7 @@
 export const meta = {
   id: 'porna91',
   name: '91Porna',
-  version: '1.0.2',
+  version: '1.0.3',
   protocol: 1,
   description: '91Porna（91porna.com）：12 个榜单分类、搜索、详情与 HLS 播放（播放接口 + CDN 鉴权头）。',
   author: 'community',
@@ -35,7 +35,7 @@ function imgRef(url) {
   let path = '';
   try { path = new URL(url).pathname; } catch (_) { return url; }
   if (!/\/(upload_01|upload|uploads|xiao|hc237|upload-images)\//.test(path)) return url;
-  return { url: url, transform: { type: 'aes-cbc', key: IMG_KEY_B64, iv: IMG_IV_B64, padding: 'pkcs7' } };
+  return { url: url, headers: { Referer: SITE + '/', 'User-Agent': UA }, transform: { type: 'plugin', name: 'cover-image' } };
 }
 
 export default function (hg) {
@@ -107,7 +107,29 @@ export default function (hg) {
     return { items, next: items.length && hasNext(html) ? String(page + 1) : null };
   }
 
+  function imageType(data) {
+    if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255) return 'image/jpeg';
+    if (data.length >= 8 && data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71 && data[4] === 13 && data[5] === 10 && data[6] === 26 && data[7] === 10) return 'image/png';
+    if (data.length >= 6 && data[0] === 71 && data[1] === 73 && data[2] === 70 && data[3] === 56 && (data[4] === 55 || data[4] === 57) && data[5] === 97) return 'image/gif';
+    if (data.length >= 12 && data[0] === 82 && data[1] === 73 && data[2] === 70 && data[3] === 70 && data[8] === 87 && data[9] === 69 && data[10] === 66 && data[11] === 80) return 'image/webp';
+    return '';
+  }
+
   return {
+    transformResource(params) {
+      if (params.name !== 'cover-image') return { data: params.data };
+      const data = params.data;
+      if (!data || !data.length) fail('UPSTREAM_ERROR', '封面地址返回空内容，不是视频解密失败');
+      const plain = imageType(data);
+      if (plain) return { data: data, contentType: plain };
+      if (data.length % 16 !== 0) fail('UPSTREAM_CHANGED', '封面数据不是图片或完整的 AES 分组');
+      let decoded;
+      try { decoded = hg.crypto.aesDecrypt({ mode: 'cbc', key: hg.codec.base64Decode(IMG_KEY_B64), iv: hg.codec.base64Decode(IMG_IV_B64), padding: 'pkcs7' }, data); }
+      catch (_) { fail('UPSTREAM_CHANGED', '封面解密失败：站点返回的图片数据与当前协议不符'); }
+      const kind = imageType(decoded);
+      if (!kind) fail('UPSTREAM_CHANGED', '封面解密后不是支持的图片');
+      return { data: decoded, contentType: kind };
+    },
     home: {
       async getSections(params, ctx) {
         const html = await fetchHtml(SITE + '/', ctx);
@@ -157,8 +179,25 @@ export default function (hg) {
           id, title, type: 'movie',
           playlists: [{ id: 'main', label: '默认', episodes: [{ id, index: 1, episodeNumber: 1, label: '播放' }] }],
         };
+        // 分享 meta 的 expose 地址可返回 200 空体，不是官网播放器实际使用的图片。
+        // 仅解析官方 _detail_ JSON，不执行站点脚本，也不拼接/替换 CDN 域名。
+        let poster = '';
+        const scripts = doc.select('script:not([src])');
+        for (let i = 0; i < scripts.length && !poster; i++) {
+          const text = scripts[i].text();
+          const marker = text.match(/(?:const|let|var)\s+_detail_\s*=\s*/);
+          if (!marker) continue;
+          const start = marker.index + marker[0].length;
+          // JSON.parse 保证不能把任意 JS 当数据；站点字段可能含分号，按脚本尾部边界读取。
+          const payload = text.slice(start).trim().replace(/;\s*$/, '');
+          try {
+            const data = JSON.parse(payload);
+            if (String(data.id) === String(id) && typeof data.poster === 'string' && /^https:\/\//i.test(data.poster)) poster = data.poster;
+          } catch (_) { /* 无法验证官方 JSON 时保留旧 meta 兜底，不运行 eval */ }
+        }
         const oi = doc.first('meta[property="og:image"]');
-        if (oi && oi.attr('content')) detail.cover = imgRef(abs(oi.attr('content')));
+        if (poster) detail.cover = imgRef(abs(poster));
+        else if (oi && oi.attr('content')) detail.cover = imgRef(abs(oi.attr('content')));
         return detail;
       },
 

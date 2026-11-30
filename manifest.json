@@ -5,7 +5,7 @@
     {
       "id": "91porn",
       "name": "91porn",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。",
       "url": "plugins/91porn.js"
     },
@@ -103,7 +103,7 @@
     {
       "id": "porna91",
       "name": "91Porna",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "91Porna（91porna.com）：12 个榜单分类、搜索、详情与 HLS 播放（播放接口 + CDN 鉴权头）。",
       "url": "plugins/porna91.js"
     },
