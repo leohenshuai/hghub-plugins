@@ -1,7 +1,7 @@
 export const meta = {
   id: 'j18',
   name: '18J.TV',
-  version: '1.0.0',
+  version: '1.0.1',
   protocol: 1,
   description: '18J.TV（18j.tv）：分类（运行时从 /label/sort/ 解析，内置兜底）、搜索、短剧多集、HLS 播放。',
   author: 'community',
@@ -51,12 +51,39 @@ export default function (hg) {
     return SITE + (h.charAt(0) === '/' ? h : '/' + h);
   }
 
-  async function fetchHtml(path, ctx, soft) {
-    const res = await hg.http.fetch({
-      url: encodeUrl(path.indexOf('http') === 0 ? path : SITE + path),
-      headers: headers(), responseType: 'text', timeoutMs: 15000, retry: 1, maxBytes: 8 * 1024 * 1024, signal: ctx && ctx.signal,
-    });
+  function cancelled(ctx) {
+    if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '请求已取消');
+  }
+  function canDegrade(e) {
+    return e && ['NETWORK', 'TIMEOUT', 'UPSTREAM_ERROR'].indexOf(e.code) >= 0;
+  }
+  function requestTimeout(ctx, deadline, cap) {
+    cancelled(ctx);
+    let end = deadline || (Date.now() + cap);
+    if (ctx && typeof ctx.deadline === 'number') end = Math.min(end, ctx.deadline);
+    const left = end - Date.now();
+    if (left <= 0) fail('TIMEOUT', '18J.TV 页面请求超时');
+    return Math.max(1, Math.min(cap, left));
+  }
+
+  async function fetchHtml(path, ctx, soft, opts) {
+    opts = opts || {};
+    let res;
+    try {
+      res = await hg.http.fetch({
+        url: encodeUrl(path.indexOf('http') === 0 ? path : SITE + path),
+        headers: headers(), responseType: 'text',
+        timeoutMs: requestTimeout(ctx, opts.deadline, opts.timeoutMs || 15000),
+        retry: opts.deadline ? 0 : 1, maxBytes: 8 * 1024 * 1024, signal: ctx && ctx.signal,
+      });
+    } catch (e) {
+      cancelled(ctx); // transport cancellation may otherwise surface as NETWORK/TIMEOUT
+      throw e;
+    }
+    cancelled(ctx);
     if (res.status === 404 && soft) return null;
+    if (res.status === 401) fail('AUTH_REQUIRED', '页面需要登录');
+    if (res.status === 429) fail('RATE_LIMITED', '站点请求过于频繁');
     if (!res.ok) fail('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）');
     return res;
   }
@@ -118,8 +145,8 @@ export default function (hg) {
     return m && m[1].charAt(0) === '/' ? m[1].replace(/&amp;/g, '&') : null;
   }
 
-  async function listPath(path, ctx) {
-    const res = await fetchHtml(path, ctx, true);
+  async function listPath(path, ctx, opts) {
+    const res = await fetchHtml(path, ctx, true, opts);
     if (!res) return { items: [], next: null };
     const items = parseCards(res.data);
     return { items, next: items.length ? nextCursor(res.data) : null };
@@ -133,11 +160,14 @@ export default function (hg) {
 
   let catCache = null;
   async function loadCategories(ctx) {
+    cancelled(ctx);
     if (catCache) return catCache;
     const groups = [{ id: 'hot', label: '热度榜', children: HOT }];
     const parsed = [];
     try {
-      const res = await fetchHtml('/label/sort/', ctx);
+      // 分类有内置兜底；在线刷新只占 4 秒且不重试，不能挤满宿主 20 秒读预算。
+      const deadline = Date.now() + 4000;
+      const res = await fetchHtml('/label/sort/', ctx, false, { deadline: deadline, timeoutMs: 4000 });
       const html = res.data;
       const parts = html.split('<div class="urhere">');
       for (let i = 0; i < parts.length; i++) {
@@ -152,7 +182,10 @@ export default function (hg) {
         }
         parsed.push({ id: 'g:' + h[1], label: clean(h[2]), children: [{ id: 't:' + h[1], label: '全部' }].concat(kids) });
       }
-    } catch (e) { /* 用兜底 */ }
+    } catch (e) {
+      // 仅网络/超时/上游 HTTP 故障可回落静态分类；取消、鉴权及未知程序错误必须保留。
+      if (!canDegrade(e)) throw e;
+    }
     if (!parsed.length) {
       FALLBACK.forEach(function (g) {
         parsed.push({ id: 'g:' + g[1], label: g[0], children: [{ id: 't:' + g[1], label: '全部' }].concat(g[2].map(function (c) { return { id: 't:' + c[0], label: c[1] }; })) });
@@ -181,11 +214,22 @@ export default function (hg) {
       async getSections(params, ctx) {
         const defs = [['new', '最新', '/label/new/'], ['hot', '热门', '/label/hot/by/time/'], ['drama', '最新短剧', '/t/9/']];
         const out = [];
+        const deadline = Date.now() + 9000;
+        let last;
         for (let i = 0; i < defs.length; i++) {
           try {
-            const r = await listPath(defs[i][2], ctx);
+            // 三个栏目顺序降级，但共享 9 秒总预算；每次不重试，避免旧实现 3×2×15 秒。
+            const r = await listPath(defs[i][2], ctx, { deadline: deadline, timeoutMs: 3500 });
             if (r.items.length) out.push({ id: defs[i][0], title: defs[i][1], layout: 'grid', imageAspect: 'landscape', items: r.items });
-          } catch (e) { if (i === defs.length - 1 && !out.length) throw e; }
+          } catch (e) {
+            if (!canDegrade(e)) throw e;
+            last = e;
+          }
+        }
+        if (!out.length && last) {
+          if (last.code === 'TIMEOUT') fail('TIMEOUT', '18J.TV 首页栏目请求超时，未取得列表');
+          if (last.code === 'NETWORK') fail('NETWORK', '18J.TV 首页栏目连接失败，未取得列表');
+          throw last;
         }
         return { items: out, next: null };
       },
@@ -224,7 +268,9 @@ export default function (hg) {
           const seen = {};
           items.forEach(function (x) { seen[x.id] = 1; });
           items = items.concat(drama.items.filter(function (x) { return !seen[x.id]; }));
-        } catch (e) { /* 短剧频道失败不影响 */ }
+        } catch (e) {
+          if (!canDegrade(e)) throw e; // 短剧网络失败不影响电影结果
+        }
         return { items, next: movie.next };
       },
     },

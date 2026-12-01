@@ -26,9 +26,14 @@ test('network failure falls back to a genuinely passing line', async () => {
  assert.equal(await api.__pickLine(cfg,'/index.m3u8',{}),1);
 });
 
-test('all 404 remains NETWORK, never a manufactured successful stream', async () => {
+test('all 404 remains NETWORK with stage-specific diagnosis, never a manufactured stream', async () => {
  const api=setup(async()=>({ok:false,status:404,data:''}));
- await assert.rejects(api.__pickLine(cfg,'/index.m3u8',{}),{code:'NETWORK'});
+ await assert.rejects(api.__pickLine(cfg,'/index.m3u8',{}),e=>e.code==='NETWORK'&&/2\/2 条线路的播放清单均返回 HTTP 404/.test(e.message));
+});
+
+test('mixed manifest failures do not falsely claim every line returned 404', async () => {
+ const api=setup(async req=>req.url.startsWith(cfg.lines[0].line)?({ok:false,status:404,data:''}):({ok:false,status:503,data:''}));
+ await assert.rejects(api.__pickLine(cfg,'/index.m3u8',{}),e=>e.code==='NETWORK'&&!/均返回 HTTP 404/.test(e.message));
 });
 
 test('bad key/empty fragment/non-HLS do not pass', async () => {
