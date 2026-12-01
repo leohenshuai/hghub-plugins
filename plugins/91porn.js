@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.2',
+  version: '1.1.3',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -311,7 +311,11 @@ export default function (hg) {
     const visible = clean(markup.replace(/<[^>]*>/g, ' '));
     // 文案会随站点会话语言变化；限制提示块稳定地同时给出登录和注册链接。
     // 必须在同一个短的 <b> 块内出现，避免把页头登录和其他位置注册链接误合并。
-    const loginGate = /<b\b[^>]*>(?=[\s\S]{0,900}<a\b[^>]*href\s*=\s*["']?[^>"'\s]*login\.php)(?=[\s\S]{0,900}<a\b[^>]*href\s*=\s*["']?[^>"'\s]*signup\.php)[\s\S]{0,900}<\/b\s*>/i.test(markup);
+    const loginGate = /<form\b[^>]*\bid\s*=\s*["']?loginForm(?=[\s"'>])/i.test(markup) ||
+      Array.from(markup.matchAll(/<b\b[^>]*>((?:(?!<\/?b\b)[\s\S]){0,900})<\/b\s*>/gi)).some(function (m) {
+        return /<a\b[^>]*\bhref\s*=\s*["']?[^>"'\s]*login\.php(?=[?\s"'>])/i.test(m[1]) &&
+          /<a\b[^>]*\bhref\s*=\s*["']?[^>"'\s]*signup\.php(?=[?\s"'>])/i.test(m[1]);
+      });
     if (loginGate || /最新视频仅限登录用户观看|游客可以观看\s*\d+\s*天前的视频|最新影片僅限登[錄入]用戶|遊客可以觀看\s*\d+\s*天前|new videos are for logged[- ]in members only|guests can watch videos older than\s+\d+\s+days/i.test(visible)) {
       return accountOriginMem ? '站点仍要求登录，请在插件账号中重新登录当前站点后重试' : '该新片仅限登录用户观看，请到插件账号登录；游客可观看发布满 3 天的影片';
     }
@@ -505,9 +509,11 @@ export default function (hg) {
         const html = await fetchHtml(pageUrl, ctx);
         const restriction = playbackRestriction(html);
         if (restriction) fail(accountOriginMem ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED', restriction);
-        if (/class="video-container"/.test(html) === false && /player_one/.test(html) === false) {
-          fail('NOT_FOUND', '视频不存在或已被删除');
+        // 没有播放器标记不是删除证据；只在站点明确写明下架或 HTTP 404 时返回 NOT_FOUND。
+        if (/<title\b[^>]*>\s*(?:deleted|video not found|video has been removed|视频不存在|视频已删除)\s*<\/title\s*>/i.test(html)) {
+          fail('NOT_FOUND', '站点明确标记该视频不存在或已删除');
         }
+        const playerMarkup = /<(?:div|video)\b[^>]*(?:\bid\s*=\s*["']?player_one\b|\bclass\s*=\s*["'][^"']*\bvideo-container\b)/i.test(html);
         const urls = [];
         // 1) 真实地址：页面脚本在用户交互后 POST /vlk.php 取得（strencode 里的是带旧签名的兜底地址）
         const real = await vlkUrl(html, videoUrl(vk), ctx);
@@ -519,7 +525,12 @@ export default function (hg) {
         const srcRe = /<source src=["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/g;
         let m;
         if (!urls.length) while ((m = srcRe.exec(html))) if (urls.indexOf(m[1]) < 0) urls.push(m[1]);
-        if (!urls.length) fail('UPSTREAM_CHANGED', '未解析到播放地址');
+        if (!urls.length) {
+          const host = new URL(videoUrl(vk)).hostname;
+          fail('UPSTREAM_CHANGED', '未取得播放地址（站点 ' + host + '；' +
+            (accountOriginMem ? '已配置账号会话' : '游客模式') + '；' +
+            (playerMarkup ? '有播放器标签但没有可用播放地址' : '页面未提供播放器标签或可用播放地址') + '）。尚无证据表明作品已删除');
+        }
         const mp4 = absUrl(urls[0]);
         if (guessFormat(mp4) === 'progressive') {
           const profile = await avcProfile(mp4, ctx);
