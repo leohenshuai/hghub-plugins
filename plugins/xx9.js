@@ -1,7 +1,7 @@
 export const meta = {
   id: 'xx9',
   name: '主播视频',
-  version: '1.0.5',
+  version: '1.0.6',
   protocol: 1,
   description: '主播视频（xx9.com）：点播源。分类、搜索、专题、详情与 HLS 播放。接口为 AES-ECB 加密网关（密钥按时间戳尾数轮换），自动获取 jwtToken 与游客 accessToken；封面为单字节 XOR 加密。',
   author: 'community',
@@ -314,6 +314,19 @@ export default function (hg) {
   // 探测线路：并行请求各线路「清单 → 密钥 → 首个分片」，全部通过才算可用；取最先通过的。成功线路缓存 1 分钟并在复用前重检。
   // 长片清单可达 245KB/1610 片，实测完整下载 5.06 秒，原 5 秒总超时会把真实可播线路误判为坏线。
   let lineCache = null;
+  function noteProbe(ctx, stage, status) {
+    if (!ctx) return;
+    const d = ctx._xx9ProbeDiag || (ctx._xx9ProbeDiag = { manifestTotal: 0, manifest404: 0, manifestOk: 0, keyFailed: 0, segmentFailed: 0 });
+    if (stage === 'manifest') {
+      d.manifestTotal++;
+      if (status === 404) d.manifest404++;
+      if (status >= 200 && status < 300) d.manifestOk++;
+    } else if (!(status >= 200 && status < 300) && status !== 206) {
+      if (stage === 'key') d.keyFailed++;
+      else d.segmentFailed++;
+    }
+  }
+
   async function grab(url, type, ctx, range) {
     const h = mediaHeaders();
     if (range) h.Range = 'bytes=0-1023';
@@ -321,6 +334,8 @@ export default function (hg) {
     if (!/^https:\/\//i.test(url)) return null;
     try {
       const r = await hg.http.fetch({ url, headers: h, responseType: type, timeoutMs: timeoutMs, signal: ctx && ctx.signal });
+      const stage = type === 'text' ? 'manifest' : (range ? 'segment' : 'key');
+      noteProbe(ctx, stage, r.status);
       if (r.status === 401) fail('AUTH_REQUIRED', '播放节点要求登录');
       if (r.status === 429) fail('RATE_LIMITED', '播放节点请求过于频繁，请稍后再试');
       if (r.url && !/^https:\/\//i.test(r.url)) return null;
@@ -363,7 +378,14 @@ export default function (hg) {
       });
     });
     if (winner >= 0) { lineCache = { sid: winner, at: Date.now() }; return winner; }
-    fail('NETWORK', '所有播放线路都未通过清单/分片预检（可能是节点故障或 HTTPS 降级被安全策略阻止），请稍后重试或换一部');
+    const d = ctx && ctx._xx9ProbeDiag;
+    if (d && d.manifestTotal >= cfg.lines.length && d.manifest404 === d.manifestTotal) {
+      fail('NETWORK', '该作品详情存在，但 ' + d.manifestTotal + '/' + d.manifestTotal + ' 条线路的播放清单均返回 HTTP 404；媒体文件尚未发布到 CDN 或已被上游移除，请稍后重试或换一部');
+    }
+    if (d && d.manifestOk > 0 && (d.keyFailed > 0 || d.segmentFailed > 0)) {
+      fail('NETWORK', '播放清单可访问，但密钥或首个分片预检失败（清单通过 ' + d.manifestOk + ' 条），请稍后重试或换一部');
+    }
+    fail('NETWORK', '所有播放线路都未通过清单/密钥/首分片预检（可能是节点故障或 HTTPS 降级被安全策略阻止），请稍后重试或换一部');
   }
 
   function addrList(vod) {
