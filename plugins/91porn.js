@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.4',
+  version: '1.1.5',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -378,14 +378,31 @@ export default function (hg) {
   function quotaGate(html) {
     const markup = String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
     const visible = clean(markup.replace(/<[^>]*>/g, ' '));
-    if (!/最新视频|最新影片|new videos?/i.test(visible)) return null;
-    const hit = /注册(?:时间)?未满\s*7\s*天|注册未满七[天日]|注册不足\s*7\s*天|每日最多(?:可)?观看\s*\d+\s*个最新视频|每天最多(?:可)?观看\s*\d+\s*个最新视频|今日(?:观看)?已达上限|registered (?:for )?(?:less|fewer) than 7 days|up to \d+ new videos? (?:per|each|a) day|daily (?:limit|quota) of \d+ new videos?/i.test(visible) ||
-      /註冊(?:時間)?未滿\s*7\s*天|每日最多(?:可)?觀看\s*\d+\s*個最新影片/i.test(visible);
-    if (!hit) return null;
-    const m = visible.match(/(?:最多(?:可)?觀看|最多(?:可)?观看)?\s*(\d{1,3})\s*个?最新(?:视频|影片)/) ||
-      visible.match(/(\d{1,3})\s*new videos?/i);
+    // 文案可能不带「最新视频」四个字（如「今日观看次数已用完」「注册满 7 天后解除」），
+    // 因此按「7 天 + 额度语义」组合判定，而不是死等某一个短语。
+    const day = /(^|[^0-9])7\s*天|七[天日]|7\s*days?/i.test(visible);
+    const quotaWord = /上限|限额|次数|额度|配额|limit|quota|maximum|reached/i.test(visible);
+    const regWord = /注册|註冊|register|account created|joined/i.test(visible);
+    const newest = /最新视频|最新影片|new videos?|newest videos?/i.test(visible);
+    const strong = /今日(?:的)?观看次数已(?:用完|达上限|達上限)|今日(?:观看)?次数已用完|今日免费观看次数|今日免费次数已用完|you have reached (?:your )?daily (?:limit|quota)/i.test(visible) ||
+      /注册(?:时间)?未满\s*7\s*天|注册未满七[天日]|注册不足\s*7\s*天|每日最多(?:可)?观看\s*\d+|每天最多(?:可)?观看\s*\d+|今日(?:观看)?已达上限|今日观看次数已(?:用完|達上限)|registered (?:for )?(?:less|fewer) than 7 days|up to \d+ (?:new )?videos? (?:per|each|a) day|daily (?:limit|quota)/i.test(visible) ||
+      /註冊(?:時間)?未滿\s*7\s*天|每日最多(?:可)?觀看\s*\d+/i.test(visible);
+    const combo = day && quotaWord && (regWord || newest);
+    if (!strong && !combo) return null;
+    const m = visible.match(/(\d{1,3})\s*个?(?:最新)?(?:视频|影片)/) ||
+      visible.match(/(\d{1,3})\s*(?:new )?videos?/i) ||
+      visible.match(/(?:上限|限额|额度)[^0-9]{0,6}(\d{1,3})/);
     const limit = m ? Math.max(1, Math.min(200, parseInt(m[1], 10))) : DEFAULT_LIMIT;
     return { limit: limit, text: visible.slice(0, 200) };
+  }
+
+  // 页面可见正文摘要：用于「既不是游客门也不是已知额度页」的第三种结构取证。
+  // 去掉标签/脚本/注释和 http(s) 地址，避免把签名或账号相关串带进日志。
+  function visibleText(html, n) {
+    const markup = String(html || '').replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+      .replace(/<[^>]*>/g, ' ');
+    return clean(markup).replace(/https?:\/\/\S+/gi, '[url]').slice(0, n || 120);
   }
 
   function hasPlayer(html) {
@@ -683,9 +700,30 @@ export default function (hg) {
         if (!urls.length) while ((m = srcRe.exec(html))) if (urls.indexOf(m[1]) < 0) urls.push(m[1]);
         if (!urls.length) {
           const host = new URL(videoUrl(vk)).hostname;
+          // 页面正文摘要：下次再遇到「既不是游客门也不是额度页」的结构，能直接从日志看出站点写了什么，
+          // 不用再靠截图猜。只取可见正文前 60 字，不含 Cookie/地址/账号。
+          let excerpt = '';
+          if (!playerMarkup) {
+            excerpt = visibleText(html, 120);
+            if (excerpt && hg.log && hg.log.info) hg.log.info('作品页无播放器｜账号页正文：' + visibleText(html, 300));
+            // 账号会话下的第三种门：再取一次游客页作对照，把两段正文都留在日志里，
+            // 一次就能分清「账号被限」和「页面结构变了」，不用再让用户截图。
+            if (accountOriginMem && !asGuest) {
+              try {
+                const ghost = await guestHtml(pageUrl, ctx);
+                if (ghost) {
+                  const gtext = visibleText(ghost.html, 300);
+                  const ggate = playbackRestriction(ghost.html) || (quotaGate(ghost.html) ? '额度文案' : '');
+                  if (hg.log && hg.log.info) hg.log.info('对照游客页（' + new URL(ghost.base).hostname + '）｜门禁：' + (ggate || '无') + '｜正文：' + gtext);
+                }
+              } catch (e) {}
+            }
+            if (excerpt && hg.log && hg.log.info) hg.log.info('提示：账号页未命中游客门/额度门，请看上面两段正文定位结构');
+          }
           fail('UPSTREAM_CHANGED', '未取得播放地址（站点 ' + host + '；' +
             (accountOriginMem ? '已配置账号会话' : '游客模式') + '；' +
-            (playerMarkup ? '有播放器标签但没有可用播放地址' : '页面未提供播放器标签或可用播放地址') + '）。尚无证据表明作品已删除');
+            (playerMarkup ? '有播放器标签但没有可用播放地址' : '页面未提供播放器标签或可用播放地址') + '）' +
+            (excerpt ? '。页面正文开头：「' + excerpt + '」' : '') + '。尚无证据表明作品已删除');
         }
         const mp4 = absUrl(urls[0]);
         if (guessFormat(mp4) === 'progressive') {

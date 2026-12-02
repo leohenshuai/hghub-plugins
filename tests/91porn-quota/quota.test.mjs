@@ -148,4 +148,50 @@ for (const text of MULTI) {
   n++;
 }
 
+// 8) 未识别的无播放器页面 → 报 UPSTREAM_CHANGED 且带正文摘要，方便下次直接定位结构
+{
+  const { api } = harness({
+    storage: { '91porn:accountOrigin:v1': 'https://sp2026.com' },
+    accountPage: '<title>ok</title><div class="notice">此内容需要完成手机验证后观看，请到个人中心处理。</div>',
+    guestPage: '',
+  });
+  await assert.rejects(api.media.resolvePlayback({ episodeId: 'vkunknown' }, {}), e => {
+    assert.equal(e.code, 'UPSTREAM_CHANGED');
+    assert.match(e.message, /手机验证/);
+    return true;
+  });
+  n++;
+}
+
+
+// 9) 不带「最新视频」四字的额度文案也要识别（站点模板会换说法）
+{
+  const variants = [
+    '<div class="notice">注册未满7天的账号今日观看次数已用完，请明天再来。</div>',
+    '<div class="notice">今日观看次数已达上限，注册满 7 天后自动解除。</div>',
+    '<div class="notice">您今日的观看次数已用完，7 天后恢复不限次数。</div>',
+  ];
+  for (const notice of variants) {
+    const { api } = harness({
+      storage: { '91porn:accountOrigin:v1': 'https://sp2026.com' },
+      accountPage: '<title>ok</title>' + notice,
+      guestPage: '<div class="video-container">' + GUEST_GATE + '</div>',
+    });
+    await assert.rejects(api.media.resolvePlayback({ episodeId: 'vkq' }, {}), e => e.code === 'CONTENT_LOCKED');
+    n++;
+  }
+}
+
+// 10) 只有 7 天、没有额度语义的普通页 → 不能误锁
+{
+  const { api } = harness({
+    storage: { '91porn:accountOrigin:v1': 'https://sp2026.com' },
+    accountPage: '<title>规则</title><div class="video-container">本片发布已满 7 天，注册用户可以看最新内容。<video><source src="https://cdn.fixture.invalid/z.mp4"></video></div>',
+    guestPage: '',
+  });
+  const p = await api.media.resolvePlayback({ episodeId: 'vkz' }, {});
+  assert.equal(p.streams[0].url, 'https://cdn.fixture.invalid/z.mp4');
+  n++;
+}
+
 console.log(n + ' quota cases passed (fixtures only; real account quota not verified)');
