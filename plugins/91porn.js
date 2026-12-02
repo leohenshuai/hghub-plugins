@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.3',
+  version: '1.1.4',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -74,7 +74,9 @@ export default function (hg) {
   async function request(url, ctx, extra) {
     const saved = await accountOrigin();
     const target = new URL(url);
-    const useAccount = (saved && target.origin === saved) || (extra && extra.account === true && knownOrigin(target.origin));
+    // guest:true 强制匿名会话（不注入宿主账号 Cookie），用于额度耗尽后的 7 天外降级
+    const forceGuest = !!(extra && extra.guest === true);
+    const useAccount = !forceGuest && ((saved && target.origin === saved) || (extra && extra.account === true && knownOrigin(target.origin)));
     const h = headers();
     if (useAccount) h['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
     else h.Cookie = 'language=cn_CN';
@@ -288,7 +290,7 @@ export default function (hg) {
     return out;
   }
 
-  async function vlkUrl(html, pageUrl, ctx) {
+  async function vlkUrl(html, pageUrl, ctx, opts) {
     const g = (html.match(/var vbG="([^"]+)"/) || [])[1];
     const t = (html.match(/vbGT="([^"]+)"/) || [])[1];
     if (!g || !t) return '';
@@ -297,7 +299,9 @@ export default function (hg) {
       gl: 'Apple GPU', sg: 0, nc: 0, pl: 5, lg: 2, ow: 1440, oh: 900, sw: 1440, sh: 900, tz: -480,
     });
     try {
-      const res = await request(origin() + '/vlk.php', ctx, { body, referer: pageUrl, contentType: 'text/plain' });
+      const res = await request(((opts && opts.base) || origin()) + '/vlk.php', ctx, {
+        body, referer: pageUrl, contentType: 'text/plain', guest: !!(opts && opts.guest),
+      });
       if (!res.ok) return '';
       const j = JSON.parse(String(res.data || '').trim());
       return j && typeof j.u === 'string' ? j.u : '';
@@ -320,6 +324,128 @@ export default function (hg) {
       return accountOriginMem ? '站点仍要求登录，请在插件账号中重新登录当前站点后重试' : '该新片仅限登录用户观看，请到插件账号登录；游客可观看发布满 3 天的影片';
     }
     return '';
+  }
+
+  // ---- 账号每日额度：注册未满 7 天的账号每天最多看 10 个「最新视频」，服务端按账号计数、0 点重置 ----
+  // 该限制只拦最新片；发布满 7 天的作品走游客线路即可，不消耗任何额度。
+  const QUOTA_KEY = '91porn:quota:v1';
+  const URL_CACHE_KEY = '91porn:urlcache:v1';
+  const URL_CACHE_TTL = 2 * 60 * 60 * 1000;
+  const DEFAULT_LIMIT = 10;
+
+  function localDayKey() {
+    const d = new Date();
+    const p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  function msToMidnight() {
+    const now = new Date();
+    const mid = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
+    return Math.max(60, Math.round((mid.getTime() - now.getTime()) / 1000));
+  }
+
+  async function readJson(key, def) {
+    if (!hg.storage || !hg.storage.get) return def;
+    try {
+      const v = await hg.storage.get(key);
+      if (v === undefined || v === null || v === '') return def;
+      return typeof v === 'string' ? JSON.parse(v) : v;
+    } catch (e) { return def; }
+  }
+
+  async function writeJson(key, value) {
+    if (!hg.storage || !hg.storage.set) return;
+    try { await hg.storage.set(key, value); } catch (e) {}
+  }
+
+  async function quotaState() {
+    const today = localDayKey();
+    const st = await readJson(QUOTA_KEY, null);
+    if (!st || st.day !== today) return { day: today, used: 0, limit: DEFAULT_LIMIT };
+    return { day: st.day, used: st.used || 0, limit: st.limit || DEFAULT_LIMIT };
+  }
+
+  async function quotaAdd(n) {
+    const st = await quotaState();
+    st.used = Math.min(st.limit, (st.used || 0) + (n || 1));
+    await writeJson(QUOTA_KEY, st);
+    return st;
+  }
+
+  // 只认「注册未满 7 天 / 每日 10 个最新视频 / 今日已达上限」这一组文案；
+  // 不能和「游客仅限登录」混为一谈，否则会把限额错误地提示成需要重登。
+  function quotaGate(html) {
+    const markup = String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    const visible = clean(markup.replace(/<[^>]*>/g, ' '));
+    if (!/最新视频|最新影片|new videos?/i.test(visible)) return null;
+    const hit = /注册(?:时间)?未满\s*7\s*天|注册未满七[天日]|注册不足\s*7\s*天|每日最多(?:可)?观看\s*\d+\s*个最新视频|每天最多(?:可)?观看\s*\d+\s*个最新视频|今日(?:观看)?已达上限|registered (?:for )?(?:less|fewer) than 7 days|up to \d+ new videos? (?:per|each|a) day|daily (?:limit|quota) of \d+ new videos?/i.test(visible) ||
+      /註冊(?:時間)?未滿\s*7\s*天|每日最多(?:可)?觀看\s*\d+\s*個最新影片/i.test(visible);
+    if (!hit) return null;
+    const m = visible.match(/(?:最多(?:可)?觀看|最多(?:可)?观看)?\s*(\d{1,3})\s*个?最新(?:视频|影片)/) ||
+      visible.match(/(\d{1,3})\s*new videos?/i);
+    const limit = m ? Math.max(1, Math.min(200, parseInt(m[1], 10))) : DEFAULT_LIMIT;
+    return { limit: limit, text: visible.slice(0, 200) };
+  }
+
+  function hasPlayer(html) {
+    return /<(?:div|video)\b[^>]*(?:\bid\s*=\s*["']?player_one\b|\bclass\s*=\s*["'][^"']*\bvideo-container\b)/i.test(html) ||
+      /var vbG="/.test(html) || /<source\s+src=["']https?:[^"']+\.(?:mp4|m3u8)/i.test(html);
+  }
+
+  function failQuota(st, guestBlocked) {
+    const left = Math.max(0, (st.limit || DEFAULT_LIMIT) - (st.used || 0));
+    const msg = '站点按账号限流：注册未满 7 天的账号每天最多观看 ' + (st.limit || DEFAULT_LIMIT) +
+      ' 个最新视频，今日额度已用完（本地记录 ' + (st.used || 0) + '/' + (st.limit || DEFAULT_LIMIT) +
+      (left === 0 ? '' : '，剩余 ' + left) + '）。' +
+      (guestBlocked ? '该片发布不足 7 天，游客线路同样受限。' : '') +
+      '发布满 7 天的影片不受限制，可直接观看；额度每天 0 点重置，账号注册满 7 天后自动解除。';
+    fail('CONTENT_LOCKED', msg, {
+      retryable: false,
+      retryAfterSec: msToMidnight(),
+      quota: { limit: st.limit || DEFAULT_LIMIT, used: st.used || 0, day: st.day },
+    });
+  }
+
+  // 游客会话：不带宿主账号 Cookie。7 天前的作品游客能直接播，也就不占用账号额度。
+  async function guestHtml(url, ctx) {
+    const known = [SITE, MIRROR];
+    let parsed;
+    try { parsed = new URL(url); } catch (_) { parsed = null; }
+    const bases = parsed ? [parsed.origin].concat(known.filter(function (o) { return o !== parsed.origin; })) : known;
+    let last = null;
+    for (let i = 0; i < bases.length; i++) {
+      try {
+        const res = await request(bases[i] + (parsed ? parsed.pathname + parsed.search : ''), ctx, {
+          guest: true, referer: bases[i] + '/', timeoutMs: 6000, retry: 0,
+        });
+        if (!res.ok) { last = res.status; continue; }
+        const body = String(res.data || '');
+        if (!body.trim()) { last = 0; continue; }
+        return { html: body, base: bases[i] };
+      } catch (e) {
+        if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
+        if (e && ['CANCELLED'].indexOf(e.code) >= 0) throw e;
+        last = e && e.code;
+      }
+    }
+    return null;
+  }
+
+  async function cachedUrl(vk) {
+    const map = await readJson(URL_CACHE_KEY, {});
+    const e = map[vk];
+    if (!e || !e.url || !e.exp || e.exp < Date.now()) return '';
+    return e.url;
+  }
+
+  async function cacheUrl(vk, url) {
+    const map = await readJson(URL_CACHE_KEY, {});
+    const now = Date.now();
+    const keys = Object.keys(map);
+    for (let i = 0; i < keys.length; i++) if (!map[keys[i]] || map[keys[i]].exp < now) delete map[keys[i]];
+    map[vk] = { url: url, exp: now + URL_CACHE_TTL };
+    await writeJson(URL_CACHE_KEY, map);
   }
 
   function guessFormat(url) { return /\.m3u8(\?|$)/i.test(url) ? 'hls' : 'progressive'; }
@@ -484,7 +610,13 @@ export default function (hg) {
         if (!vk) fail('INVALID_ARGUMENT', '缺少作品 ID');
         const html = await fetchHtml(videoUrl(vk), ctx);
         const title = parseTitle(html) || vk;
+        const quota = accountOriginMem ? quotaGate(html) : null;
+        const st = quota ? await quotaState() : null;
         const restriction = playbackRestriction(html);
+        const lockReason = quota
+          ? '本站按账号限流：注册未满 7 天的账号每天最多 ' + (st.limit || DEFAULT_LIMIT) + ' 个最新视频，今日已用 ' +
+            (st.used || 0) + '/' + (st.limit || DEFAULT_LIMIT) + '；7 天前影片不受限制，0 点重置。'
+          : restriction;
         const detail = {
           id: vk,
           title,
@@ -492,7 +624,7 @@ export default function (hg) {
           playlists: [{
             id: 'main',
             label: '默认',
-            episodes: [{ id: vk, index: 1, episodeNumber: 1, label: '播放', ...(restriction ? { locked: true, lockReason: restriction } : {}) }],
+            episodes: [{ id: vk, index: 1, episodeNumber: 1, label: '播放', ...(lockReason ? { locked: true, lockReason: lockReason } : {}) }],
           }],
         };
         const poster = html.match(/poster="([^"]+)"/);
@@ -506,17 +638,41 @@ export default function (hg) {
         // 应用重启后先恢复账号站点，再构造页面 URL 和 /vlk.php 的同源 Referer。
         await accountOrigin();
         const pageUrl = videoUrl(vk);
-        const html = await fetchHtml(pageUrl, ctx);
+        // 0) 两小时内解析过的地址直接复用：不重开作品页，也就不会再消耗账号当日额度（只存地址，不存 Cookie）
+        const cached = await cachedUrl(vk);
+        if (cached) {
+          return { streams: [{ url: cached, kind: 'media', format: guessFormat(cached), headers: streamHeaders(), label: '复用线路（不占额度）' }] };
+        }
+        let html = await fetchHtml(pageUrl, ctx);
+        const quota = accountOriginMem ? quotaGate(html) : null;
         const restriction = playbackRestriction(html);
-        if (restriction) fail(accountOriginMem ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED', restriction);
+        if (restriction && !quota) fail(accountOriginMem ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED', restriction);
+        let asGuest = false, guestBase = '';
+        if (quota) {
+          const st = await quotaState();
+          // 额度用完先换游客会话重取一次：发布满 7 天的作品游客能直接播，不占任何账号额度。
+          const gh = await guestHtml(pageUrl, ctx);
+          if (gh && !quotaGate(gh.html) && !playbackRestriction(gh.html) && hasPlayer(gh.html)) {
+            html = gh.html;
+            guestBase = gh.base;
+            asGuest = true;
+            if (hg.log && hg.log.info) hg.log.info('账号今日额度已用 ' + (st.used || 0) + '/' + (st.limit || DEFAULT_LIMIT) + '，改走游客线路（不占额度）');
+          } else {
+            failQuota(st, !!(gh && (playbackRestriction(gh.html) || !hasPlayer(gh.html))));
+          }
+        }
         // 没有播放器标记不是删除证据；只在站点明确写明下架或 HTTP 404 时返回 NOT_FOUND。
         if (/<title\b[^>]*>\s*(?:deleted|video not found|video has been removed|视频不存在|视频已删除)\s*<\/title\s*>/i.test(html)) {
           fail('NOT_FOUND', '站点明确标记该视频不存在或已删除');
         }
         const playerMarkup = /<(?:div|video)\b[^>]*(?:\bid\s*=\s*["']?player_one\b|\bclass\s*=\s*["'][^"']*\bvideo-container\b)/i.test(html);
+        // 只有账号会话成功打开带播放器的作品页时才计一次额度；游客线路和失败页都不计。
+        if (!asGuest && accountOriginMem && playerMarkup) await quotaAdd(1);
         const urls = [];
         // 1) 真实地址：页面脚本在用户交互后 POST /vlk.php 取得（strencode 里的是带旧签名的兜底地址）
-        const real = await vlkUrl(html, videoUrl(vk), ctx);
+        // 签名 Referer 必须与真正取到播放器的那一站同源；非游客路径按当前 origin（含自动换站）现算
+        const signPage = asGuest && guestBase ? guestBase + '/view_video.php?viewkey=' + vk : videoUrl(vk);
+        const real = await vlkUrl(html, signPage, ctx, { guest: asGuest, base: asGuest ? guestBase : '' });
         if (real) urls.push(real);
         // 2) 兜底：strencode2(escape) 解码 + 注释里的 <source>
         const fb = decodeStrencode(html);
@@ -539,9 +695,12 @@ export default function (hg) {
             throw e;
           }
         }
+        const finalUrls = urls.map(absUrl);
+        // 缓存首条地址，2 小时内重看同一作品不再请求作品页（额度只按作品页渲染计）
+        if (finalUrls.length) await cacheUrl(vk, finalUrls[0]);
         return {
-          streams: urls.map(function (u, i) {
-            return { url: absUrl(u), kind: 'media', format: guessFormat(u), headers: streamHeaders(), label: '线路 ' + (i + 1) };
+          streams: finalUrls.map(function (u, i) {
+            return { url: u, kind: 'media', format: guessFormat(u), headers: streamHeaders(), label: (asGuest ? '游客线路' : '线路') + ' ' + (i + 1) };
           }),
         };
       },
