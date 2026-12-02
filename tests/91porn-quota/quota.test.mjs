@@ -194,4 +194,47 @@ for (const text of MULTI) {
   n++;
 }
 
+
+// 11) 真实门禁来自用户日志：账号「需要邮箱验证才能进行下一步操作」——不是额度、不是删片
+const VERIFY = '<div class="notice">你需要邮箱验证才能进行下一步操作（请注意检查你的垃圾邮件设置）。验证发送到: 279494*****</div>';
+{
+  const { api } = harness({
+    storage: { '91porn:accountOrigin:v1': 'https://sp2026.com' },
+    accountPage: '<title>91porn</title>' + VERIFY,
+    guestPage: '<div class="video-container">' + GUEST_GATE + '</div>',
+  });
+  await assert.rejects(api.media.resolvePlayback({ episodeId: 'vkverify' }, {}), e => {
+    assert.equal(e.code, 'INTERACTION_REQUIRED');
+    assert.match(e.message, /邮箱验证/);
+    assert.ok(!/额度|限流/.test(e.message), 'must not blame quota');
+    return true;
+  });
+  const d = await api.media.getDetail({ id: 'vkverify' }, {});
+  assert.match(d.playlists[0].episodes[0].lockReason, /邮箱验证/);
+  n++;
+}
+// 12) 未验证账号 + 7 天外作品 → 游客线路照常可播
+{
+  const { api } = harness({
+    storage: { '91porn:accountOrigin:v1': 'https://sp2026.com' },
+    accountPage: '<title>91porn</title>' + VERIFY,
+    guestPage: '<title>旧片</title><div id="player_one"><video><source src="https://cdn.fixture.invalid/old2.mp4?st=y"></video></div>',
+  });
+  const p = await api.media.resolvePlayback({ episodeId: 'vkverify2' }, {});
+  assert.equal(p.streams[0].url, 'https://cdn.fixture.invalid/old2.mp4?st=y');
+  assert.match(p.streams[0].label, /游客/);
+  n++;
+}
+// 13) 只有「邮箱」二字、没有验证语义的普通页 → 不能误判
+{
+  const { api } = harness({
+    storage: { '91porn:accountOrigin:v1': 'https://sp2026.com' },
+    accountPage: '<title>ok</title><div class="video-container">联系我们请发邮件到客服邮箱。<video><source src="https://cdn.fixture.invalid/m.mp4"></video></div>',
+    guestPage: '',
+  });
+  const p = await api.media.resolvePlayback({ episodeId: 'vkmail' }, {});
+  assert.equal(p.streams[0].url, 'https://cdn.fixture.invalid/m.mp4');
+  n++;
+}
+
 console.log(n + ' quota cases passed (fixtures only; real account quota not verified)');

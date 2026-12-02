@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.5',
+  version: '1.1.7',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -19,8 +19,22 @@ export const meta = {
 const SITE = 'https://91porn.com';
 const MIRROR = 'https://sp2026.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+// 主站 91porn.com 有 Cloudflare 人机验证：cf_clearance 绑定「过验证时那一刻的 UA」，差一个版本号就 403。
+// 插件拿不到 WKWebView 的 UA，只能在 403 时按候选逐个试，命中后记下来（同一会话内不再试）。
+const UA_KEY = '91porn:ua:v1';
+const SAFARI_UA = (function () {
+  // 覆盖 iOS 16~27 的主/次版本；只有首次遇到 403 验证页时才会逐个试，命中后缓存，不会反复消耗
+  const out = [];
+  for (let major = 27; major >= 16; major--) {
+    for (let minor = 6; minor >= 0; minor -= 6) {
+      const v = major + '_' + minor;
+      out.push('Mozilla/5.0 (iPhone; CPU iPhone OS ' + v + ' like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/' +
+        major + '.' + minor + ' Mobile/15E148 Safari/604.1');
+    }
+  }
+  return out;
+})();
 
-// 站点真实栏目（v.php 顶部导航，2026-11 实测）；「最近更新」= v.php 默认列表
 const CATEGORIES = [
   { id: 'latest', label: '最近更新', q: '' },
   { id: 'ori', label: '91原创', q: 'category=ori&viewtype=basic' },
@@ -59,8 +73,26 @@ export default function (hg) {
 
   // 免责声明页只是一个链接，index.php / v.php 可直接访问；语言靠 Cookie language=cn_CN 切到简体中文标题。
   // 游客仍显式选择语言；登录后必须去掉显式 Cookie，否则会覆盖宿主的网页登录会话。
-  function headers() {
-    return { 'User-Agent': UA, Referer: origin() + '/' };
+  let uaOverride = '';
+
+  function headers(target) {
+    const isMain = !!(target && target.origin === SITE);
+    return { 'User-Agent': isMain && uaOverride ? uaOverride : UA, Referer: origin() + '/' };
+  }
+
+  async function loadUa() {
+    if (uaOverride) return uaOverride;
+    try {
+      if (!hg.storage || !hg.storage.get) return '';
+      const v = await hg.storage.get(UA_KEY);
+      if (v && typeof v === 'object' && v.origin === SITE && typeof v.ua === 'string') uaOverride = v.ua;
+      else if (typeof v === 'string' && v.indexOf('iPhone') >= 0) uaOverride = v;
+    } catch (e) {}
+    return uaOverride;
+  }
+
+  function isChallenge(res) {
+    return !!res && res.status === 403 && /Just a moment|安全验证|challenge|cf-chl|cf-browser-verification/i.test(String(res.data || ''));
   }
 
   function fail(code, message, extra) {
@@ -77,23 +109,47 @@ export default function (hg) {
     // guest:true 强制匿名会话（不注入宿主账号 Cookie），用于额度耗尽后的 7 天外降级
     const forceGuest = !!(extra && extra.guest === true);
     const useAccount = !forceGuest && ((saved && target.origin === saved) || (extra && extra.account === true && knownOrigin(target.origin)));
-    const h = headers();
-    if (useAccount) h['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
-    else h.Cookie = 'language=cn_CN';
-    if (extra && extra.referer) h.Referer = extra.referer;
-    if (extra && extra.contentType) h['Content-Type'] = extra.contentType;
-    const req = {
-      url,
-      headers: h,
-      responseType: 'text',
-      timeoutMs: extra && extra.timeoutMs ? extra.timeoutMs : 15000,
-      retry: extra && extra.retry !== undefined ? extra.retry : 1,
-      credentials: useAccount ? 'include' : 'omit',
-      maxBytes: 8 * 1024 * 1024,
-      signal: ctx && ctx.signal,
+    if (target.origin === SITE) await loadUa();
+    const build = function (ua) {
+      const h = headers(target);
+      if (ua) h['User-Agent'] = ua;
+      if (useAccount) h['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
+      else h.Cookie = 'language=cn_CN';
+      if (extra && extra.referer) h.Referer = extra.referer;
+      if (extra && extra.contentType) h['Content-Type'] = extra.contentType;
+      const req = {
+        url,
+        headers: h,
+        responseType: 'text',
+        timeoutMs: extra && extra.timeoutMs ? extra.timeoutMs : 15000,
+        retry: extra && extra.retry !== undefined ? extra.retry : 1,
+        credentials: useAccount ? 'include' : 'omit',
+        maxBytes: 8 * 1024 * 1024,
+        signal: ctx && ctx.signal,
+      };
+      if (extra && extra.body !== undefined) { req.method = 'POST'; req.body = extra.body; req.retry = 0; }
+      return req;
     };
-    if (extra && extra.body !== undefined) { req.method = 'POST'; req.body = extra.body; req.retry = 0; }
-    return hg.http.fetch(req);
+    const res = await hg.http.fetch(build(''));
+    // 主站 Cloudflare：cf_clearance 与过验证时的 UA 绑定，换 UA 逐试，命中即记住
+    if (target.origin === SITE && isChallenge(res) && hg.storage && hg.storage.set) {
+      const tried = [uaOverride || UA];
+      for (let i = 0; i < SAFARI_UA.length; i++) {
+        const ua = SAFARI_UA[i];
+        if (tried.indexOf(ua) >= 0) continue;
+        tried.push(ua);
+        if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
+        let r2;
+        try { r2 = await hg.http.fetch(build(ua)); } catch (e) { continue; }
+        if (r2 && !isChallenge(r2) && r2.ok) {
+          uaOverride = ua;
+          try { await hg.storage.set(UA_KEY, { origin: SITE, ua: ua }); } catch (e) {}
+          if (hg.log && hg.log.info) hg.log.info('主站人机验证已通过（UA ' + ua.slice(-40) + '）');
+          return r2;
+        }
+      }
+    }
+    return res;
   }
 
   async function fetchHtml(url, ctx) {
@@ -405,6 +461,38 @@ export default function (hg) {
     return clean(markup).replace(/https?:\/\/\S+/gi, '[url]').slice(0, n || 120);
   }
 
+  // 账号门（与额度、游客门都不同）：站点明确要求「邮箱验证后才能进行下一步操作」。
+  // 这种状态下账号能登录、能改设置，但任何作品页都不输出播放器——不是片子没了，也不是额度。
+  function verifyGate(html) {
+    const visible = visibleText(html, 600);
+    if (!visible) return '';
+    if (/邮箱验证|郵箱驗證|邮件验证|電郵驗證|email verification|verify your email/i.test(visible) &&
+      /进行下一步|下一步操作|才能|验证发送到|已发送|verification (?:link|email) (?:has been )?sent|before you can/i.test(visible)) {
+      return '账号需要完成邮箱验证：站点提示「你需要邮箱验证才能进行下一步操作」。到注册邮箱点开验证链接后即可正常播放；未验证状态下任何作品都不会给播放器。';
+    }
+    return '';
+  }
+
+  // 结构指纹：用来区分「页面被换成提示页」和「页面正常但播放器缺块」。
+  // 只输出计数/类名/长度，不含正文凭据。
+  function shapeOf(html, res) {
+    const h = String(html || '');
+    const cls = [];
+    const re = /<div\b[^>]*\bclass\s*=\s*["']([^"']{0,80})["']/gi;
+    let m;
+    while ((m = re.exec(h)) && cls.length < 12) {
+      if (/notice|alert|warn|error|tip|msg|gate|verify|limit|mask/i.test(m[1])) cls.push(m[1].trim());
+    }
+    return '字节 ' + h.length +
+      '｜player_one ' + (/\bid=["']?player_one/.test(h) ? 1 : 0) +
+      '｜vbG ' + (/var vbG=/.test(h) ? 1 : 0) +
+      '｜source ' + (/<source\s+src=["']https?:/i.test(h) ? 1 : 0) +
+      '｜vstat ' + (/vstat\.php/.test(h) ? 1 : 0) +
+      '｜loginForm ' + (/\bid=["']?loginForm/.test(h) ? 1 : 0) +
+      '｜提示类名 ' + (cls.length ? cls.join(',') : '无') +
+      (res && res.url ? '｜落地 ' + String(res.url).replace(/\/\/.*?([\/?#]|$)/, '//…$1') : '');
+  }
+
   function hasPlayer(html) {
     return /<(?:div|video)\b[^>]*(?:\bid\s*=\s*["']?player_one\b|\bclass\s*=\s*["'][^"']*\bvideo-container\b)/i.test(html) ||
       /var vbG="/.test(html) || /<source\s+src=["']https?:[^"']+\.(?:mp4|m3u8)/i.test(html);
@@ -518,7 +606,7 @@ export default function (hg) {
     return accountState(String(res.data || ''), base);
   }
 
-  return {
+  const api = {
     auth: {
       getMethods() {
         return { methods: [
@@ -627,13 +715,14 @@ export default function (hg) {
         if (!vk) fail('INVALID_ARGUMENT', '缺少作品 ID');
         const html = await fetchHtml(videoUrl(vk), ctx);
         const title = parseTitle(html) || vk;
-        const quota = accountOriginMem ? quotaGate(html) : null;
+        const verify = accountOriginMem ? verifyGate(html) : '';
+        const quota = !verify && accountOriginMem ? quotaGate(html) : null;
         const st = quota ? await quotaState() : null;
         const restriction = playbackRestriction(html);
-        const lockReason = quota
+        const lockReason = verify || (quota
           ? '本站按账号限流：注册未满 7 天的账号每天最多 ' + (st.limit || DEFAULT_LIMIT) + ' 个最新视频，今日已用 ' +
             (st.used || 0) + '/' + (st.limit || DEFAULT_LIMIT) + '；7 天前影片不受限制，0 点重置。'
-          : restriction;
+          : restriction);
         const detail = {
           id: vk,
           title,
@@ -661,11 +750,21 @@ export default function (hg) {
           return { streams: [{ url: cached, kind: 'media', format: guessFormat(cached), headers: streamHeaders(), label: '复用线路（不占额度）' }] };
         }
         let html = await fetchHtml(pageUrl, ctx);
-        const quota = accountOriginMem ? quotaGate(html) : null;
+        const verify = accountOriginMem ? verifyGate(html) : '';
+        const quota = !verify && accountOriginMem ? quotaGate(html) : null;
         const restriction = playbackRestriction(html);
-        if (restriction && !quota) fail(accountOriginMem ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED', restriction);
+        if (restriction && !quota && !verify) fail(accountOriginMem ? 'AUTH_EXPIRED' : 'AUTH_REQUIRED', restriction);
         let asGuest = false, guestBase = '';
-        if (quota) {
+        if (verify) {
+          // 未验证账号拿不到播放器，但游客线路对 7 天外的作品仍然有效——先试一次再报错。
+          const gh = await guestHtml(pageUrl, ctx);
+          if (gh && !verifyGate(gh.html) && !quotaGate(gh.html) && !playbackRestriction(gh.html) && hasPlayer(gh.html)) {
+            html = gh.html; guestBase = gh.base; asGuest = true;
+            if (hg.log && hg.log.info) hg.log.info('账号未完成邮箱验证，已改走游客线路播放');
+          } else {
+            fail('INTERACTION_REQUIRED', verify, { retryable: false });
+          }
+        } else if (quota) {
           const st = await quotaState();
           // 额度用完先换游客会话重取一次：发布满 7 天的作品游客能直接播，不占任何账号额度。
           const gh = await guestHtml(pageUrl, ctx);
@@ -706,6 +805,7 @@ export default function (hg) {
           if (!playerMarkup) {
             excerpt = visibleText(html, 120);
             if (excerpt && hg.log && hg.log.info) hg.log.info('作品页无播放器｜账号页正文：' + visibleText(html, 300));
+            if (hg.log && hg.log.info) hg.log.info('账号页结构：' + shapeOf(html));
             // 账号会话下的第三种门：再取一次游客页作对照，把两段正文都留在日志里，
             // 一次就能分清「账号被限」和「页面结构变了」，不用再让用户截图。
             if (accountOriginMem && !asGuest) {
@@ -715,6 +815,7 @@ export default function (hg) {
                   const gtext = visibleText(ghost.html, 300);
                   const ggate = playbackRestriction(ghost.html) || (quotaGate(ghost.html) ? '额度文案' : '');
                   if (hg.log && hg.log.info) hg.log.info('对照游客页（' + new URL(ghost.base).hostname + '）｜门禁：' + (ggate || '无') + '｜正文：' + gtext);
+                  if (hg.log && hg.log.info) hg.log.info('游客页结构：' + shapeOf(ghost.html));
                 }
               } catch (e) {}
             }
@@ -744,4 +845,80 @@ export default function (hg) {
       },
     },
   };
+
+  // 已确认不可播记录；不试播、不扫描，网络故障/取消/未知解析错误不拉黑。
+  const HIDDEN_KEY = '91porn:hidden:v1';
+  let hidden = null;
+  async function hiddenState() {
+    if (!hidden) {
+      const saved = await readJson(HIDDEN_KEY, {});
+      hidden = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+    }
+    const now = Date.now();
+    Object.keys(hidden).forEach(function (k) { if (!hidden[k] || hidden[k].until <= now) delete hidden[k]; });
+    return hidden;
+  }
+  async function hiddenId(id) {
+    await accountOrigin();
+    return (accountOriginMem || origin()) + '|' + (accountOriginMem ? 'account' : 'guest') + '|' + viewkeyOf(id);
+  }
+  async function markHidden(id, code) {
+    const durations = { CONTENT_LOCKED: 3600000, INTERACTION_REQUIRED: 3600000,
+      AUTH_REQUIRED: 3600000, NOT_FOUND: 86400000, UNSUPPORTED: 86400000 };
+    if (!durations[code] || !viewkeyOf(id)) return;
+    const state = await hiddenState(), key = await hiddenId(id);
+    state[key] = { code: code, until: Date.now() + durations[code] };
+    const keys = Object.keys(state).sort(function (a,b) { return state[b].until - state[a].until; });
+    keys.slice(500).forEach(function (k) { delete state[k]; });
+    await writeJson(HIDDEN_KEY, state);
+  }
+  async function filterItems(items) {
+    const state = await hiddenState();
+    const out = [];
+    for (let i=0; i<items.length; i++) {
+      if (!state[await hiddenId(items[i].id)]) out.push(items[i]);
+    }
+    return out;
+  }
+  // 原始 next 保持不变：某页被过滤为空也不能把后续分页截断。
+  for (const entry of [[api.catalog, 'list'], [api.search, 'search']]) {
+    const original = entry[0][entry[1]];
+    entry[0][entry[1]] = async function (params, ctx) {
+      const result = await original(params, ctx);
+      return Object.assign({}, result, { items: await filterItems(result.items) });
+    };
+  }
+  const originalHome = api.home.getSections;
+  api.home.getSections = async function (params, ctx) {
+    const result = await originalHome(params, ctx), sections = [];
+    for (const section of result.items) {
+      const items = await filterItems(section.items);
+      if (items.length) sections.push(Object.assign({}, section, { items: items }));
+    }
+    return Object.assign({}, result, { items: sections });
+  };
+  const originalResolve = api.media.resolvePlayback;
+  api.media.resolvePlayback = async function (params, ctx) {
+    const id = params && (params.episodeId || params.mediaId);
+    try {
+      const result = await originalResolve(params, ctx);
+      const state = await hiddenState(), key = await hiddenId(id);
+      if (state[key]) { delete state[key]; await writeJson(HIDDEN_KEY, state); }
+      return result;
+    } catch (e) {
+      await markHidden(id, e && e.code);
+      throw e;
+    }
+  };
+  // 登录/退出成功即清除权限旧记录；失败或取消不能抹掉旧状态。
+  for (const method of ['submit', 'logout']) {
+    const original = api.auth[method];
+    api.auth[method] = async function (params, ctx) {
+      const result = await original(params, ctx);
+      hidden = {};
+      await writeJson(HIDDEN_KEY, hidden);
+      return result;
+    };
+  }
+  return api;
 }
