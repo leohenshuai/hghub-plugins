@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.7',
+  version: '1.1.8',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -717,12 +717,11 @@ export default function (hg) {
         const title = parseTitle(html) || vk;
         const verify = accountOriginMem ? verifyGate(html) : '';
         const quota = !verify && accountOriginMem ? quotaGate(html) : null;
-        const st = quota ? await quotaState() : null;
-        const restriction = playbackRestriction(html);
-        const lockReason = verify || (quota
-          ? '本站按账号限流：注册未满 7 天的账号每天最多 ' + (st.limit || DEFAULT_LIMIT) + ' 个最新视频，今日已用 ' +
-            (st.used || 0) + '/' + (st.limit || DEFAULT_LIMIT) + '；7 天前影片不受限制，0 点重置。'
-          : restriction);
+        // 邮箱验证/账号额度只说明账号页受限，游客获准的旧片仍可能可播。
+        // locked 会让宿主禁用按钮并跳过 resolvePlayback，因此这些门禁必须延后到
+        // 解析阶段：先尝试既有游客线路，失败时仍返回明确的账号门禁错误。
+        // 没有可恢复账号门禁的明确登录限制保持锁定，不改变站点访问权限。
+        const lockReason = verify || quota ? '' : playbackRestriction(html);
         const detail = {
           id: vk,
           title,

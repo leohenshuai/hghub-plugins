@@ -54,12 +54,12 @@ function harness(opts) {
 
 let n = 0;
 
-// 1) 中文/繁中/英文额度文案都能识别，且不会被误判成需要重登
+// 1) 中文/繁中/英文额度文案交给播放解析处理，不能提前锁死游客降级入口
 for (const text of MULTI) {
   const { api } = harness({ storage: { '91porn:accountOrigin:v1': 'https://sp2026.com' }, accountPage: '<div id="player_one">' + text + '</div>', guestPage: '' });
   const d = await api.media.getDetail({ id: 'abc123' }, {});
-  assert.equal(d.playlists[0].episodes[0].locked, true, 'quota page must mark episode locked');
-  assert.match(d.playlists[0].episodes[0].lockReason, /限流|额度|上限/);
+  assert.ok(!d.playlists[0].episodes[0].locked, 'quota gate must reach playback resolution');
+  assert.equal(d.playlists[0].episodes[0].lockReason, undefined);
   n++;
 }
 
@@ -210,7 +210,8 @@ const VERIFY = '<div class="notice">你需要邮箱验证才能进行下一步�
     return true;
   });
   const d = await api.media.getDetail({ id: 'vkverify' }, {});
-  assert.match(d.playlists[0].episodes[0].lockReason, /邮箱验证/);
+  assert.ok(!d.playlists[0].episodes[0].locked, 'email gate must reach playback resolution');
+  assert.equal(d.playlists[0].episodes[0].lockReason, undefined);
   n++;
 }
 // 12) 未验证账号 + 7 天外作品 → 游客线路照常可播

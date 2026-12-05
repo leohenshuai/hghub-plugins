@@ -32,10 +32,18 @@
 
 邮箱验证门 > 每日额度门 > 游客登录门 > 未取得播放地址（带正文摘要取证）
 
+## 详情到播放的集成修复（v1.1.8）
+
+- HGhub 宿主会禁用 `locked` 分集，并在调用播放解析前返回。此前详情把邮箱验证/账号额度门直接设为 `locked`，导致解析里的游客降级无法执行。
+- 现在仅对这两类可尝试既有游客线路的账号门禁延后判断；详情不额外请求游客页、不签名、不预取视频。
+- 播放解析仍检查账号页和游客页：只有游客页正常提供播放器才使用游客线路；否则保留 `INTERACTION_REQUIRED` / `CONTENT_LOCKED`。没有这两类账号门禁的明确登录限制继续锁定。
+- 不修改宿主、不复制账号 Cookie、不解除站点权限。`detail-playback.test.mjs` 覆盖详情到解析的宿主前置条件；mock 通过不等于真实账号或 iOS 播放已验证。
+
 ## 测试
 
 ```sh
-node tests/91porn-quota/quota.test.mjs      # 10 例
+node tests/91porn-quota/detail-playback.test.mjs # 11 例，详情 → locked 门控 → 解析
+node tests/91porn-quota/quota.test.mjs      # 18 例
 node tests/91porn-login/auth.test.mjs       # 27 例
 node tests/91porn-login/multilingual.test.mjs
 node tests/91porn-repair/restrictions.mjs
