@@ -63,7 +63,7 @@ export default function (hg) {
   }
   function keepTerminal(error, ctx) {
     if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
-    if (error && ['CANCELLED', 'AUTH_REQUIRED', 'AUTH_INVALID', 'AUTH_EXPIRED', 'CONTENT_LOCKED', 'RATE_LIMITED'].indexOf(error.code) >= 0) throw error;
+    if (error && ['CANCELLED', 'AUTH_REQUIRED', 'AUTH_INVALID', 'AUTH_EXPIRED', 'CONTENT_LOCKED', 'RATE_LIMITED', 'INTERACTION_REQUIRED'].indexOf(error.code) >= 0) throw error;
   }
 
   async function fetchText(url, ctx, opts) {
@@ -190,6 +190,10 @@ export default function (hg) {
     } catch (e) { keepTerminal(e, ctx); }
     cands.push(FALLBACK_SITE);
     const tried = {};
+    const probes = [];
+    let changedHost = '';
+    let upstreamFailed = false;
+    let lastNetworkCode = 'NETWORK';
     for (let i = 0; i < cands.length; i++) {
       const base = cands[i];
       if (tried[base]) continue;
@@ -200,19 +204,39 @@ export default function (hg) {
           if (r.status === 401) fail('AUTH_REQUIRED', '站点要求登录');
           if (r.status === 429) fail('RATE_LIMITED', '站点请求过于频繁');
           let verified = false;
-          if (r.ok && typeof r.data === 'string') {
-            try { const data = decodeEnvelope(JSON.parse(r.data)); verified = !!data && data.code === 0 && Array.isArray(data.data); } catch (e) { keepTerminal(e, ctx); }
+          let shape = 'http-error';
+          if (r.ok) {
+            shape = 'invalid-json';
+            try {
+              const data = decodeEnvelope(JSON.parse(r.data));
+              verified = !!data && data.code === 0 && Array.isArray(data.data);
+              shape = verified ? 'tags' : (data && typeof data.code === 'number' && data.code !== 0 ? 'api-error' : 'invalid-schema');
+            } catch (e) { keepTerminal(e, ctx); }
           }
+          // 只保留阶段、域名和结构，不记录页面正文、分类名、Cookie 或接口消息。
+          probes.push({ stage: 'tags', origin: base, status: r.status, shape: shape });
+          if (r.ok && shape !== 'tags' && shape !== 'api-error' && !changedHost) changedHost = base;
+          if (!r.ok || shape === 'api-error') upstreamFailed = true;
           if (verified) {
             SITE = base; siteAt = Date.now();
             try { await hg.storage.set('site:v2', { url: base, at: siteAt }, { ttlSec: 12 * 3600 }); } catch (_) {}
             return SITE;
           }
           break;
-        } catch (e) { keepTerminal(e, ctx); remainingTimeout(ctx, 1); }
+        } catch (e) {
+          keepTerminal(e, ctx);
+          remainingTimeout(ctx, 1);
+          if (!e || ['NETWORK', 'TIMEOUT', 'UPSTREAM_ERROR'].indexOf(e.code) < 0) throw e;
+          probes.push({ stage: 'tags', origin: base, code: e.code });
+          if (e.code === 'UPSTREAM_ERROR') upstreamFailed = true;
+          else lastNetworkCode = e.code;
+        }
       }
     }
-    fail('UPSTREAM_ERROR', '无法解析 KKAV 当前可用域名（入口 ' + ENTRY + ' 的跳转目标都打不开）');
+    const extra = { details: { stage: 'site-discovery', probes: probes } };
+    if (changedHost) fail('UPSTREAM_CHANGED', 'KKAV 域名可达，但分类接口已不是兼容的 JSON/ENC3 数据（' + changedHost + '）；插件需要适配站点结构', extra);
+    if (upstreamFailed) fail('UPSTREAM_ERROR', 'KKAV 域名探测收到上游错误，暂未找到可用接口', extra);
+    fail(lastNetworkCode, 'KKAV 候选域名连接、DNS 或 TLS 探测失败', extra);
   }
 
   // 封面基址：/config/ini 的 tupath 可能是失效占位域名，必须先探活（任意 HTTP 响应都算活，

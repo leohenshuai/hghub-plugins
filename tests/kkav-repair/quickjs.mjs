@@ -10,7 +10,7 @@ globalThis.URL=class{constructor(value){const m=String(value).match(/^https?:\/\
 const factory=new Function(SOURCE.replace('export const meta =','const meta =').replace('export default function (hg)','function factory(hg)')+';return factory;')();
 const OLD='https://www.57hqky.com',NEW='https://www.53fuwk.com',ENTRY='https://62mwxk.com';
 const redirect="<script>eval(decodeURIComponent('url2%2Epush%28%2253fuwk%2Ecom%22%29%3B'))</script>";
-class PluginError extends Error{constructor(code,message){super(message);this.code=code;}}
+class PluginError extends Error{constructor(code,message,options={}){super(message);this.code=code;this.details=options.details;}}
 let passed=0;function check(v,m){if(!v)throw Error(m);passed++;}
 function host(terminal){const store=new Map([['site:v2',{url:OLD,at:Date.now()}],['cfg:v3',{tupath:'https://images.fixture.invalid/data'}]]),calls=[];
 const hg={PluginError,codec:{utf8Encode:s=>{const b=unescape(encodeURIComponent(s));return new Uint8Array([...b].map(c=>c.charCodeAt(0)));},utf8Decode:b=>decodeURIComponent([...b].map(x=>'%'+x.toString(16).padStart(2,'0')).join('')),base64Decode:s=>{const p=Object.values(PACKETS).find(p=>p.encoded===s);if(!p)throw Error('fixture encoding');return new Uint8Array(p.bytes);}},
@@ -21,7 +21,11 @@ const home=await h.api.home.getSections({},ctx);check(home.items[0].items[0].tit
 const n=h.calls.length;await h.api.home.getSections({},ctx);check(h.calls.length===n+1,'reuse recovered memory cache');
 const list=await h.api.catalog.list({categoryId:'26'},ctx);check(list.items.length===1&&list.next==='2','category real response parsed');check(list.items[0].cover.transform.name==='datauri','image transform unchanged');
 for(const code of ['CANCELLED','AUTH_REQUIRED','RATE_LIMITED']){const x=host(code);try{await x.api.home.getSections({},ctx);throw Error('must reject');}catch(e){check(e.code===code,'terminal code propagation');}check(x.calls.length===1,'no terminal retry');}
-console.log(passed+' QuickJS actual-plugin recovery checks passed');
+function discovery(probe){const calls=[];const writes=[];const api=factory({PluginError,storage:{get:async()=>undefined,set:async(...args)=>writes.push(args)},http:{fetch:async req=>{calls.push(req);if(req.url===ENTRY+'/home.htm')return {ok:true,status:200,data:redirect};return probe(req);}}});return {api,calls,writes};}
+for(const method of ['home','catalog']){const x=discovery(()=>({ok:true,status:200,data:'<meta http-equiv="refresh" content="0;url=/index.htm">'}));try{if(method==='home')await x.api.home.getSections({},ctx);else await x.api.catalog.list({categoryId:'26'},ctx);throw Error('must reject');}catch(e){check(e.code==='UPSTREAM_CHANGED','reachable HTML classification');check(e.details.stage==='site-discovery','discovery error details');check(e.details.probes[0].shape==='invalid-json'&&e.details.probes[0].status===200,'sanitized probe shape');check(!JSON.stringify(e.details).includes('<meta'),'no body in diagnostics');}check(x.writes.length===0,'do not cache HTML');}
+for(const code of ['NETWORK','TIMEOUT','INTERACTION_REQUIRED']){const x=discovery(()=>{throw new PluginError(code,'injected');});try{await x.api.home.getSections({},ctx);throw Error('must reject');}catch(e){check(e.code===code,'discovery preserves error meaning');}check(x.calls.length===(code==='INTERACTION_REQUIRED'?2:3),'bounded discovery attempts');}
+const failed=discovery(()=>({ok:false,status:503,data:'fixture'}));try{await failed.api.home.getSections({},ctx);throw Error('must reject');}catch(e){check(e.code==='UPSTREAM_ERROR','HTTP error is not schema failure');check(e.details.probes[0].status===503,'HTTP status diagnostics');}
+console.log(passed+' QuickJS actual-plugin recovery/discovery checks passed');
 `;
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kkav-recovery-qjs-'));const filename=path.join(dir,'test.mjs');fs.writeFileSync(filename,program);
 const r=spawnSync('qjs',['-m',filename],{encoding:'utf8'});process.stdout.write(r.stdout||'');process.stderr.write(r.stderr||'');fs.rmSync(dir,{recursive:true,force:true});process.exit(r.status??1);
