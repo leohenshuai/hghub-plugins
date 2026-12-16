@@ -1,7 +1,7 @@
 export const meta = {
   id: 'xhamster',
   name: 'xHamster',
-  version: '1.0.3',
+  version: '1.0.4',
   protocol: 1,
   description: 'xHamster：分类、搜索、详情与多清晰度播放。',
   author: 'community',

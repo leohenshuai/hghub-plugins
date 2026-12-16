@@ -1,9 +1,9 @@
 export const meta = {
   id: 'mwxk62',
   name: 'KKAV',
-  version: '1.1.5',
+  version: '1.1.6',
   protocol: 1,
-  description: 'KKAV（入口 62mwxk.com 是跳板页，真实域名会变，插件自动解析）：点播源。2026-11-23 站点已迁移到新版 H5 平台（uni-app + /api 接口，响应为 ENC3 XOR 封包），本版按新接口重写：分类 /movie/tags、列表与搜索 /movie/list、首页 /movie/home_sections、详情 /movie/{id}。封面走 cover_64_2/<路径>.txt（data URI 文本，插件解包）；注意 /config/ini 里的 tupath 是已失效的占位域名（DNS 不存在），封面基址改为探测可用者，兜底用仍在服务的旧图床。播放仍走原来的 m3u8 节点（AES-128 加密分片，由播放器按 m3u8 自行解密）。',
+  description: 'KKAV 动态入口点播源，保留 JSON/ENC3 接口兼容。当前官方域名可达但旧接口返回 HTML，首页和分类尚未恢复；本版修正接口结构变化、HTTP 错误与网络故障的诊断分类，未新增可用接口。',
   author: 'community',
   kind: 'source',
   mature: true,
