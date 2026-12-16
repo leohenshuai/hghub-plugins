@@ -51,8 +51,73 @@ function xhDecodeHex(e) {
   let out; try { out = decodeURIComponent(pct); } catch (_) { out = raw; }
   return out && /^[\x20-\x7E]+$/.test(out) ? out : null;
 }
+// Public xplayer URL envelope (2026-12): custom base64 alphabet, trailing seed,
+// six PRNG variants and an integrity byte. This decodes URL text only, not media/DRM.
+function xhDecodePublic(e) {
+  if (typeof e !== 'string' || e.length < 8 || e.length > 11000 || e.length % 4 === 1) return null;
+  const table = 'mK5kEwoGMevnTQcqLdYz-jt394J6xy_10hSIPAROBW8lCUrZiHVDp2gNufsbX7aF';
+  const key = 1237489019, order = [4, 5, 1, 0, 2, 3], bytes = [];
+  for (let p = 0; p < e.length; p += 4) {
+    const count = Math.min(4, e.length - p);
+    let word = 0;
+    for (let j = 0; j < 4; j++) {
+      const n = j < count ? table.indexOf(e.charAt(p + j)) : 0;
+      if (n < 0) return null;
+      word = word << 6 | n;
+    }
+    for (let j = 0; j < count - 1; j++) bytes.push(word >>> (16 - 8 * j) & 255);
+  }
+  const end = bytes.length - 4;
+  if (end < 2 || end > 8193) return null;
+  const seed = ((bytes[end] | bytes[end + 1] << 8 | bytes[end + 2] << 16 | bytes[end + 3] << 24) ^ key) >>> 0;
+  const algo = order[(Math.imul(seed, 0xe8980ba3) >>> 16) % 6];
+  let state = seed + key >>> 0, checksum = key, out = '';
+  function rotl(n, bits) { bits &= 31; return (n << bits | n >>> (32 - bits)) >>> 0; }
+  for (let p = 0; p < end; p++) {
+    let n, x;
+    switch (algo) {
+      case 0:
+        state = state + 0x8164d35d >>> 0;
+        n = Math.imul(state ^ state >>> 15, 0x37c82373);
+        x = Math.imul(n ^ n >>> 13, 0x0a4955d1);
+        x = (x ^ x >>> 16) & 255;
+        break;
+      case 1:
+        state = Math.imul(state, 0xc2569a5d) + 0x0299b133 >>> 0;
+        x = (state ^ state >>> 17) >>> ((state >>> 28) + 8) & 255;
+        break;
+      case 2:
+        state = state + 0x697d0bb7 >>> 0;
+        n = state ^ state << 7;
+        x = Math.imul(n ^ n >>> 11, 0xfb43a483) >>> 19 & 255;
+        break;
+      case 3:
+        state = state + 0xe5939839 >>> 0;
+        n = (rotl(state, 11) ^ state) + 0x2965c351 >>> 0;
+        x = Math.imul(n ^ n >>> 12, 0x0228ce65) >>> 21 & 255;
+        break;
+      case 4:
+        state = Math.imul(state, 0xaadad1e9) + 0xec5e86a1 >>> 0;
+        x = rotl(state ^ state >>> 13, 32 - (state >>> 27)) & 255;
+        break;
+      default:
+        state = state + 0xa645b893 >>> 0;
+        n = Math.imul(state, 0x6a077c9d);
+        x = Math.imul(n ^ n >>> 16, 0xd6ea4269);
+        x = ((x ^ x >>> 12) + (state >>> 7) >>> 0) >>> 8 & 255;
+    }
+    const c = bytes[p] ^ x;
+    if (p === end - 1) return checksum >>> 24 === c ? out : null;
+    if (c < 32 || c > 126) return null;
+    checksum = Math.imul(checksum ^ c, 0x7b18fb91);
+    out += String.fromCharCode(c);
+  }
+  return null;
+}
 function xhDecodeUrl(e) {
   if (typeof e !== 'string' || !e) return e;
+  const current = xhDecodePublic(e);
+  if (current !== null) return current;
   const whole = xhDecodeHex(e);
   if (whole !== null) return whole;
   // 也可能只加密了路径的第一段：https://host/<hex>/rest
@@ -309,7 +374,7 @@ export default function (hg) {
         // 首选 sources.hls.h264（自适应码率主清单，解密后可直接播）；mp4 直链会因签名校验返回 403「Wrong key」，仅作备用
         const hls = sources.hls && sources.hls.h264;
         if (hls) {
-          const cands = [hls.url, hls.fallback].map(xhDecodeUrl).filter(function (u) { return /^https?:\/\//i.test(u || ''); });
+          const cands = [hls.url, hls.fallback].map(xhDecodeUrl).filter(function (u) { return /^https:\/\//i.test(u || ''); });
           for (let i = 0; i < cands.length; i++) {
             streams.push({ url: cands[i], kind: 'media', format: 'hls', label: i === 0 ? '自动' : '自动（备用）', headers: { 'User-Agent': UA, Referer: pageUrl + '/' } });
           }
@@ -318,7 +383,7 @@ export default function (hg) {
         for (let i = 0; Array.isArray(h264) && i < h264.length && streams.length < 16; i++) {
           if (!h264[i] || !h264[i].url) continue;
           const url = xhDecodeUrl(h264[i].url);
-          if (!/^https?:\/\//i.test(url)) continue;   // 解不开就跳过
+          if (!/^https:\/\//i.test(url)) continue;   // 只返回宿主支持的 HTTPS 地址
           const hh = parseInt(h264[i].quality || h264[i].label, 10);
           streams.push({
             url: url,
