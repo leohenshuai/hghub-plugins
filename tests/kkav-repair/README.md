@@ -1,3 +1,25 @@
+# KKAV 2026-12-16 域名发现诊断修复（本地，未发布）
+
+当前电脑技术探测：入口发布 `www.86dufz.com`，其 `/api/movie/tags` 返回 HTTP 200、54 字节的 `/index.htm` meta refresh；固定备用 `www.53fuwk.com` 同接口返回入口跳板 HTML。不是已证实的 DNS/TLS 故障，现有 JSON/ENC3 分类接口结构已不成立。此补丁修正“目标都打不开”的误报，**没有恢复当前站点片库服务**，不把 HTML 当成功或绕过任何访问限制。
+
+```sh
+node tests/kkav-repair/discovery.test.mjs
+node tests/kkav-repair/recovery.test.mjs
+node tests/kkav-repair/playback-urls.test.mjs
+# 显式联网，仅入口与 tags 技术端点，硬拒绝列表/详情/封面/媒体请求：
+node tests/kkav-repair/live-discovery.mjs
+```
+
+离线新增 13 项：HTTP200 HTML/错误 JSON/封包、业务错误、503、纯 NETWORK/TIMEOUT、混合故障、终止条件及合法备用恢复。现有 21 项恢复和 27 项 URL/图片 mock 回归保留。主代理补齐官方预编译 qjs 后，`node tests/kkav-repair/quickjs.mjs` 实跑通过；已扩展为 30 项真实 QuickJS 恢复/诊断检查（原 12 项 + 新 18 项）。这不等于 Rust 宿主或 iOS 真机验收，也没有测得手机最长同步段。
+
+二次官方静态结构检查：`/index.htm` 只引用统计脚本 `tongji.htm` 与标识脚本 `logo.htm`，未声明 H5 bundle 或 JSON API；唯一完整站内导航是 `/home.htm`。已知公开业务脚本 `config.js` 静态声明图床/媒体节点而无 API 基址，`t.js` 的 fetch 用于图片文本资源，搜索导航为 `/list.jsp`，未找到兼容 `/api/movie/*` 的新公开接口。未执行网站 eval、未访问广告/统计外域、未猜域名或进行端点枚举，不能把“未发现新 API”扩大成“所有可能 API 均不存在”。
+
+失败 details 只含 `site-discovery`/`tags` 阶段、候选 origin、状态码/错误码/结构类型，不含正文或标题。HTTP200 结构失配报告 `UPSTREAM_CHANGED`，纯网络故障保留 `NETWORK`/`TIMEOUT`，HTTP/业务错误保留 `UPSTREAM_ERROR`；人工验证错误 `INTERACTION_REQUIRED` 不自动重试换站。保持 HTTPS、原 ENC3、媒体和封面处理不变。
+
+后续需要另行确认当前官方平台可用接口或评估静态版适配；不能仅替换 FALLBACK_SITE 宣称恢复。版本本次仍为 1.1.5，未来发布需另行 patch 版本与 manifest 同步，本次未修改 manifest。
+
+---
+
 # KKAV 2026-11-29 API 地址轮换恢复
 
 运行：

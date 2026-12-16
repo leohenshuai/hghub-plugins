@@ -1,0 +1,32 @@
+[
+  {
+    "algo": 4,
+    "encoded": "2AAhJXMKqDBtZhpJKGbW789mcNcPjmbfkI4-CI54NWxpojcWZu41T2v2hIgvSL1BlndQ33rjiPP",
+    "expected": "https://media.fixture.invalid/sample-0.m3u8?x=1&y=2"
+  },
+  {
+    "algo": 1,
+    "encoded": "Sf9mURUxLLoo8e1OOMmQ_ok2w5PDsV8UFf_OywfMaWkdWkq9iyGS4iOsVQUXRP4DeujQ9GRjiPP",
+    "expected": "https://media.fixture.invalid/sample-2.m3u8?x=1&y=2"
+  },
+  {
+    "algo": 2,
+    "encoded": "sSi8kPbsRJYV0i6caSZNCdNXB5cv_-ySz3grGKC3nNQFmyDcfepuY7kyldNZIKwem6WhgGSjiPP",
+    "expected": "https://media.fixture.invalid/sample-3.m3u8?x=1&y=2"
+  },
+  {
+    "algo": 0,
+    "encoded": "-TftEcFezVC9-ZeNy3DLzNwppaZQAykQFbdYvq66HybMLgRoAEIZD1qJNt-z_UlhZHJl4cfUAxee",
+    "expected": "https://media.fixture.invalid/sample-22.m3u8?x=1&y=2"
+  },
+  {
+    "algo": 3,
+    "encoded": "ZCm0ybSgt16rqd_BZYlLthT458iJwPLWvx4ntyJWn5SgEWW39h03n0WhIlGSMWHeu0SMIwWCAxee",
+    "expected": "https://media.fixture.invalid/sample-23.m3u8?x=1&y=2"
+  },
+  {
+    "algo": 5,
+    "encoded": "6BgHeA-S4Jb_LPSnmRE6BdXTYaXZkU18WN-Cwl5bsC6Jfj9K1jcYjnLLguMB18ZBgf2upTeIAxee",
+    "expected": "https://media.fixture.invalid/sample-24.m3u8?x=1&y=2"
+  }
+]
