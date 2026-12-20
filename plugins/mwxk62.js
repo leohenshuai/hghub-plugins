@@ -3,7 +3,7 @@ export const meta = {
   name: 'KKAV',
   version: '1.1.6',
   protocol: 1,
-  description: 'KKAV 动态入口点播源，保留 JSON/ENC3 接口兼容。当前官方域名可达但旧接口返回 HTML，首页和分类尚未恢复；本版修正接口结构变化、HTTP 错误与网络故障的诊断分类，未新增可用接口。',
+  description: 'KKAV 动态入口，保留旧 API 兼容并适配公开静态首页、分类分页和详情。静态作品使用独立 ID，不覆盖旧记录；静态播放、搜索和封面尚未适配。',
   author: 'community',
   kind: 'source',
   mature: true,
@@ -46,6 +46,140 @@ const FALLBACK_GROUPS = [
 export default function (hg) {
   let SITE = FALLBACK_SITE;       // 当前真实站点，由 resolveSite() 解析
   let siteAt = 0;
+  // Static pages are a separate identity space: never reinterpret legacy API movie IDs.
+  let siteMode = 'api';
+  let staticHome = null;
+  function readContext(ctx) {
+    const out = Object.assign({}, ctx || {});
+    if (!out._kkApiDeadline) out._kkApiDeadline = Math.min(Date.now() + 17000, typeof out.deadline === 'number' ? out.deadline : Infinity);
+    remainingTimeout(out, 1);
+    return out;
+  }
+  async function staticDocument(path, ctx) {
+    const r = await hg.http.fetch({ url: SITE + path, headers: headers(), responseType: 'text',
+      maxBytes: 512 * 1024, timeoutMs: remainingTimeout(ctx, 12000), retry: 0, signal: ctx && ctx.signal });
+    remainingTimeout(ctx, 1);
+    if (r.status === 401) fail('AUTH_REQUIRED', '站点要求登录');
+    if (r.status === 402) fail('CONTENT_LOCKED', '站点内容需要授权');
+    if (r.status === 403) fail('INTERACTION_REQUIRED', '站点拒绝匿名访问，请在站点确认访问要求');
+    if (r.status === 429) fail('RATE_LIMITED', '站点请求过于频繁');
+    if (r.status === 404) fail('NOT_FOUND', '站点页面不存在');
+    if (!r.ok) fail('UPSTREAM_ERROR', '静态页面不可用（HTTP ' + r.status + '）');
+    if (r.url && (r.url.split(/[?#]/)[0] !== SITE + path || !/^https:\/\//.test(r.url)))
+      fail('UPSTREAM_CHANGED', '静态页面重定向到其他地址');
+    const text = String(r.data || '');
+    if (text.length > 512 * 1024) fail('UPSTREAM_ERROR', '静态页面超过大小限制');
+    const doc = hg.html.parse(text);
+    if (doc.first('input[type="password"]')) fail('AUTH_REQUIRED', '站点要求登录');
+    if (doc.first('#age-verification, .age-verification, #age-gate, .age-gate, .g-recaptcha, .h-captcha, #challenge-form'))
+      fail('INTERACTION_REQUIRED', '站点要求用户完成访问确认');
+    return { text: text, doc: doc };
+  }
+  function staticId(path) {
+    const m = String(path || '').match(/^\/htm\/(play\d+)\/(\d+)\.htm$/);
+    return m ? 'html:' + m[1] + ':' + m[2] : null;
+  }
+  function staticTitle(node, detail) {
+    if (!node) return '';
+    // Only a literal URL-escaped display string, via the standard URI decoder. No JS execution.
+    const raw = node.html();
+    const re = detail ? /document\.title\s*=\s*decodeURIComponent\(\s*(["'])([^"']*)\1/ : /decodeURIComponent\(\s*(["'])([^"']*)\1/;
+    const m = raw.match(re);
+    if (m) {
+      try { return decodeURIComponent(m[2].replace(/\+/g, '%20')).trim().slice(0, 200); }
+      catch (_) { fail('UPSTREAM_CHANGED', '静态标题编码已变化'); }
+    }
+    return node.ownText().trim().slice(0, 200);
+  }
+  async function staticCards(root, ctx) {
+    const items = [], seen = {};
+    const nodes = root.select('.avdata');
+    if (nodes.length > 200) fail('UPSTREAM_CHANGED', '静态页面卡片数量异常');
+    for (let i = 0; i < nodes.length; i++) {
+      if (i % 12 === 0) { await new Promise(function (r) { setTimeout(r, 0); }); remainingTimeout(ctx, 1); }
+      const n = nodes[i];
+      const a = n.first('a[href]');
+      const id = a && staticId(a.attr('href'));
+      if (!id || seen[id]) continue;
+      const title = staticTitle(n.first('.av_data_title'), false);
+      if (!title) fail('UPSTREAM_CHANGED', '静态卡片缺少标题');
+      seen[id] = true;
+      const item = { id: id, title: title, type: 'movie' };
+      const dur = n.first('.duration_format');
+      const d = dur && dur.text().trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$/);
+      if (d) item.durationSec = Number(d[1] || 0) * 3600 + Number(d[2]) * 60 + Number(d[3]);
+      items.push(item);
+    }
+    return items;
+  }
+  async function staticHomePage(doc, ctx) {
+    const sections = [];
+    const nodes = doc.select('section.section-content');
+    if (nodes.length > 20) fail('UPSTREAM_CHANGED', '静态首页分区过多');
+    for (let i = 0; i < nodes.length; i++) {
+      const section = nodes[i];
+      const items = await staticCards(section, ctx);
+      if (!items.length) continue;
+      if (items.length > 100) fail('UPSTREAM_CHANGED', '静态首页分区条目过多');
+      const title = section.first('.container-header .t');
+      sections.push({ id: 'html:section:' + i, title: title ? title.text().slice(0, 200) : '最新', layout: 'grid', imageAspect: 'landscape', items: items });
+    }
+    if (!sections.length) fail('UPSTREAM_CHANGED', '未取得公开静态首页卡片');
+    return { items: sections, next: null };
+  }
+  async function staticCategories(ctx) {
+    const page = await staticDocument('/js/menu.js', ctx);
+    const m = page.text.match(/const\s+menucontent\s*=\s*`([^`]*)`/);
+    if (!m || m[1].indexOf('${') >= 0) fail('UPSTREAM_CHANGED', '静态分类导航模板已变化');
+    const doc = hg.html.parse(m[1]), items = [], seen = {};
+    doc.select('a[href]').forEach(function (a) {
+      const route = String(a.attr('href')).match(/^\/htms\/list(\d+)\/1\.htm$/);
+      if (!route || seen[route[1]]) return;
+      const label = a.text().trim().slice(0, 200);
+      if (!label) fail('UPSTREAM_CHANGED', '静态分类缺少名称');
+      seen[route[1]] = true;
+      items.push({ id: 'html:list' + route[1], label: label });
+    });
+    if (!items.length || items.length > 100) fail('UPSTREAM_CHANGED', '未取得静态分类导航');
+    return items;
+  }
+  async function staticList(params, ctx) {
+    const cat = String(params.categoryId || '').match(/^html:list(\d+)$/);
+    if (!cat) fail('UPSTREAM_CHANGED', '旧 API 分类不能映射为静态站分类，请重新选择分类');
+    let page = 1;
+    if (params.cursor) {
+      const cur = String(params.cursor).match(/^html:list(\d+):(\d+)$/);
+      if (!cur || cur[1] !== cat[1] || !Number.isSafeInteger(Number(cur[2])) || Number(cur[2]) < 1)
+        fail('INVALID_ARGUMENT', '静态分类分页游标无效');
+      page = Number(cur[2]);
+    }
+    const path = '/htms/list' + cat[1] + '/' + page + '.htm';
+    const result = await staticDocument(path, ctx), doc = result.doc;
+    const items = await staticCards(doc, ctx);
+    if (!items.length || items.length > 100) fail('UPSTREAM_CHANGED', '静态列表卡片缺失或数量异常');
+    const pagination = doc.first('nav.pagination');
+    const current = pagination && pagination.first('a.active[href]');
+    // The public second page retains data-page="1"; the active same-category link is authoritative.
+    if (!current || current.attr('href') !== path) fail('UPSTREAM_CHANGED', '静态列表当前页链接已变化');
+    const totalPages = Number(pagination.attr('data-total-page'));
+    if (!Number.isSafeInteger(totalPages) || totalPages < page) fail('UPSTREAM_CHANGED', '静态列表总页数无效');
+    const nextPath = '/htms/list' + cat[1] + '/' + (page + 1) + '.htm';
+    const hasNext = pagination.select('a[href]').some(function (a) { return a.attr('href') === nextPath; });
+    if (totalPages > page && !hasNext) fail('UPSTREAM_CHANGED', '静态列表下一页链接缺失');
+    return { items: items, next: hasNext && totalPages > page ? 'html:list' + cat[1] + ':' + (page + 1) : null };
+  }
+  async function staticDetail(id, ctx) {
+    const m = String(id || '').match(/^html:(play\d+):(\d+)$/);
+    if (!m) fail('UPSTREAM_CHANGED', '旧 API 作品 ID 无法确认对应静态作品，请从新列表重新选择；原记录未更改');
+    const result = await staticDocument('/htm/' + m[1] + '/' + m[2] + '.htm', ctx);
+    if (!result.doc.first('#my-player')) fail('UPSTREAM_CHANGED', '静态详情缺少作品结构');
+    const title = staticTitle(result.doc, true);
+    if (!title) fail('UPSTREAM_CHANGED', '静态详情标题缺失');
+    return { id: id, title: title, type: 'movie', description: '公开静态详情；播放与封面尚未适配。',
+      playlists: [{ id: 'main', label: '默认', episodes: [{ id: '1', index: 1, episodeNumber: 1, label: '播放', locked: true, lockReason: '静态站播放尚未适配' }] }] };
+  }
+
+
 
   function fail(code, message, extra) {
     throw new hg.PluginError(code, message, extra);
@@ -126,6 +260,7 @@ export default function (hg) {
     ctx = Object.assign({}, ctx || {});
     if (!ctx._kkApiDeadline) ctx._kkApiDeadline = Date.now() + 17000;
     await resolveSite(ctx);
+    if (siteMode === 'html') fail('UPSTREAM_CHANGED', '当前站点为静态平台，旧 API 作品及接口暂不可用，原记录未更改');
     async function refresh() {
       if (opts && opts._retried) return false;
       remainingTimeout(ctx, 1);
@@ -165,7 +300,7 @@ export default function (hg) {
   async function resolveSite(ctx, force) {
     if (!force && siteAt && Date.now() - siteAt < 12 * 3600 * 1000) return SITE;
     const cached = force ? null : await hg.storage.get('site:v2');
-    if (cached && cached.url && cached.at && Date.now() - cached.at < 12 * 3600 * 1000) { SITE = cached.url; siteAt = cached.at; return SITE; }
+    if (cached && cached.url && cached.at && Date.now() - cached.at < 12 * 3600 * 1000) { SITE = cached.url; siteAt = cached.at; siteMode = cached.mode === 'html' ? 'html' : 'api'; return SITE; }
     const cands = [];
     if (cached && cached.url) cands.push(cached.url);
     try {
@@ -202,6 +337,8 @@ export default function (hg) {
         try {
           const r = await hg.http.fetch({ url: base + '/api/movie/tags', headers: { 'User-Agent': UA, Referer: base + '/' }, responseType: 'text', timeoutMs: remainingTimeout(ctx, 10000), signal: ctx && ctx.signal });
           if (r.status === 401) fail('AUTH_REQUIRED', '站点要求登录');
+          if (r.status === 402) fail('CONTENT_LOCKED', '站点内容需要授权');
+          if (r.status === 403) fail('INTERACTION_REQUIRED', '站点拒绝匿名访问');
           if (r.status === 429) fail('RATE_LIMITED', '站点请求过于频繁');
           let verified = false;
           let shape = 'http-error';
@@ -218,7 +355,7 @@ export default function (hg) {
           if (r.ok && shape !== 'tags' && shape !== 'api-error' && !changedHost) changedHost = base;
           if (!r.ok || shape === 'api-error') upstreamFailed = true;
           if (verified) {
-            SITE = base; siteAt = Date.now();
+            SITE = base; siteAt = Date.now(); siteMode = 'api'; staticHome = null;
             try { await hg.storage.set('site:v2', { url: base, at: siteAt }, { ttlSec: 12 * 3600 }); } catch (_) {}
             return SITE;
           }
@@ -234,7 +371,24 @@ export default function (hg) {
       }
     }
     const extra = { details: { stage: 'site-discovery', probes: probes } };
-    if (changedHost) fail('UPSTREAM_CHANGED', 'KKAV 域名可达，但分类接口已不是兼容的 JSON/ENC3 数据（' + changedHost + '）；插件需要适配站点结构', extra);
+    if (changedHost) {
+      // Only an origin already obtained from discovery; never enumerate guessed routes/hosts.
+      SITE = changedHost;
+      let page;
+      try {
+        page = await staticDocument('/home.htm', ctx);
+        // A meta refresh or an HTML error page is not a functioning static source.
+        await staticHomePage(page.doc, ctx);
+      } catch (e) {
+        keepTerminal(e, ctx);
+        if (!e || e.code !== 'UPSTREAM_CHANGED') throw e;
+        fail('UPSTREAM_CHANGED', 'KKAV 域名可达，但兼容接口与公开静态首页均无有效数据',
+          { details: { stage: 'static-site-discovery', origin: changedHost, probes: probes } });
+      }
+      siteMode = 'html'; siteAt = Date.now(); staticHome = page.text;
+      await hg.storage.set('site:v2', { url: SITE, at: siteAt, mode: 'html' }, { ttlSec: 12 * 3600 });
+      return SITE;
+    }
     if (upstreamFailed) fail('UPSTREAM_ERROR', 'KKAV 域名探测收到上游错误，暂未找到可用接口', extra);
     fail(lastNetworkCode, 'KKAV 候选域名连接、DNS 或 TLS 探测失败', extra);
   }
@@ -435,6 +589,13 @@ export default function (hg) {
   return {
     home: {
       async getSections(params, ctx) {
+        ctx = readContext(ctx);
+        await resolveSite(ctx);
+        if (siteMode === 'html') {
+          const doc = staticHome ? hg.html.parse(staticHome) : (await staticDocument('/home.htm', ctx)).doc;
+          staticHome = null;
+          return staticHomePage(doc, ctx);
+        }
         const res = await api('/movie/home_sections?pageSize=12', ctx, { timeoutMs: 20000 });
         const cfg = await configIni(ctx);
         const sections = [];
@@ -449,9 +610,16 @@ export default function (hg) {
 
     catalog: {
       async getCategories(params, ctx) {
+        ctx = readContext(ctx);
+        await resolveSite(ctx);
+        if (siteMode === 'html') return staticCategories(ctx);
         return loadGroups(ctx);
       },
       async list(params, ctx) {
+        ctx = readContext(ctx);
+        await resolveSite(ctx);
+        if (siteMode === 'html') return staticList(params, ctx);
+        if (/^html:/.test(String(params.categoryId || '')) || /^html:/.test(String(params.cursor || ''))) fail('UPSTREAM_CHANGED', '静态分类游标不能用于旧 API');
         const cid = String((params && params.categoryId) || '').replace(/[^0-9]/g, '');
         if (!cid) fail('INVALID_ARGUMENT', '缺少分类');
         return listPage(params, ctx, '&tagid=' + cid);
@@ -462,12 +630,18 @@ export default function (hg) {
       async search(params, ctx) {
         const q = params && params.query ? String(params.query).trim() : '';
         if (!q) return { items: [], next: null };
+        ctx = readContext(ctx);
+        await resolveSite(ctx);
+        if (siteMode === 'html') fail('UNSUPPORTED', '静态站搜索尚未适配');
         return listPage(params, ctx, '&keyword=' + encodeURIComponent(q));
       },
     },
 
     media: {
       async getDetail(params, ctx) {
+        ctx = readContext(ctx);
+        await resolveSite(ctx);
+        if (siteMode === 'html' || /^html:/.test(String(params.id || ''))) return staticDetail(params.id, ctx);
         const d = await detailData(params && params.id, ctx);
         const cfg = await configIni(ctx);
         const item = card(d, cfg.tupath) || { id: String(d.movieid), title: String(d.movieid), type: 'movie' };
@@ -499,6 +673,8 @@ export default function (hg) {
       },
 
       async resolvePlayback(params, ctx) {
+        ctx = readContext(ctx);
+        if (/^html:/.test(String(params.mediaId || ''))) fail('UNSUPPORTED', '静态站播放尚未适配，不执行站点封装脚本');
         const d = await detailData(params && (params.mediaId || params.episodeId), ctx);
         const rels = [];
         [d.h264m3u8url, d.h264m3u8url2].forEach(function (u) {
@@ -540,6 +716,8 @@ export default function (hg) {
 
       matchUrl(params) {
         const u = String((params && params.url) || '');
+        const html = u.match(/\/htm\/(play\d+)\/(\d+)\.htm(?:[?#]|$)/);
+        if (html) return { mediaId: 'html:' + html[1] + ':' + html[2] };
         const m = u.match(/\/movie\/(\d+)/) || u.match(/[?&](?:movieid|id)=(\d+)/);
         return m ? { mediaId: m[1] } : null;
       },
