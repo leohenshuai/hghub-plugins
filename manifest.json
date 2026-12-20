@@ -1,6 +1,6 @@
 {
   "name": "HGhub 修复版片源",
-  "description": "HGhub 片源合集：CoderL98 修复 + 新增 + P91 移植，2026-11 体检通过（23 个源）。相对路径以本列表 URL 为基准。",
+  "description": "HGhub 片源合集：CoderL98 修复 + 新增 + P91 移植，共 22 个订阅源。相对路径以本列表 URL 为基准；历史体检不代表当前可播放。",
   "plugins": [
     {
       "id": "91porn",
@@ -36,13 +36,6 @@
       "version": "1.0.3",
       "description": "多播 duobo.vip（草老板）：站内文章按日期与主播名匹配到对象存储里的 mp4，直接播放；分类、主播聚合、搜索。首次进入要建索引（约 10 秒），之后缓存 12 小时。",
       "url": "plugins/duobo.js"
-    },
-    {
-      "id": "haijiao",
-      "name": "海角",
-      "version": "1.0.1",
-      "description": "海角社区：热门帖、视频帖、最新、视频中心（分类与封面）。列表/详情/封面匿名可用；播放需要登录令牌，在插件设置里填写。",
-      "url": "plugins/haijiao.js"
     },
     {
       "id": "hanime",

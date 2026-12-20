@@ -1,0 +1,12 @@
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+const manifest=JSON.parse(fs.readFileSync('manifest.json','utf8'));
+const before=JSON.parse(execFileSync('git',['show','origin/main:manifest.json'],{encoding:'utf8'}));
+assert.equal(before.plugins.length,23);
+assert.equal(manifest.plugins.length,22);
+assert(!manifest.plugins.some(p=>p.id==='haijiao'));
+assert.deepEqual(manifest.plugins,before.plugins.filter(p=>p.id!=='haijiao'),'all other subscribed sources and order remain intact');
+assert.equal(new Set(manifest.plugins.map(p=>p.id)).size,22);
+assert(manifest.plugins.every(p=>fs.existsSync(p.url)));
+console.log('PASS: removed only haijiao; 22 remaining sources, ordering and files intact');
