@@ -555,19 +555,126 @@ export default function (hg) {
 
   function guessFormat(url) { return /\.m3u8(\?|$)/i.test(url) ? 'hls' : 'progressive'; }
 
-  // iOS/Safari 的硬件解码只支持 8 位 H.264；站内约 5% 的视频是 High 10（10 位），WebKit 直接报
-  // MEDIA_ERR_SRC_NOT_SUPPORTED。读文件头前 4KB 里的 avcC（实测 60 部都在第 546~558 字节），profile_idc=110 即 10 位。
-  // 探测失败（超时/网络）一律放行，宁可让播放器去试，也不误杀能播的视频。
-  async function avcProfile(url, ctx) {
-    try {
-      const res = await hg.http.fetch({ url, headers: Object.assign({ Range: 'bytes=0-4095' }, streamHeaders()), responseType: 'bytes', timeoutMs: 6000, maxBytes: 64 * 1024, signal: ctx && ctx.signal });
-      if (!res.ok && res.status !== 206) return 0;
-      const b = res.data;
-      for (let i = 0; i + 8 < b.length; i++) {
-        if (b[i] === 0x61 && b[i + 1] === 0x76 && b[i + 2] === 0x63 && b[i + 3] === 0x43) return b[i + 5];   // 'avcC' 后：version, profile_idc
+  // 只读有界 MP4 元数据；不在任意字节中搜索 avcC（mdat/字幕也可能含同名文本）。
+  function mp4Codec(b) {
+    function u32(p) { return b[p] * 16777216 + b[p + 1] * 65536 + b[p + 2] * 256 + b[p + 3]; }
+    function tag(p) { return String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]); }
+    function spsDepth(p, end, profile) {
+      if (end - p < 5 || (b[p] & 31) !== 7 || b[p + 1] !== profile) return null;
+      const rbsp = [];
+      for (let i = p + 1, zeros = 0; i < end; i++) {
+        const v = b[i];
+        if (zeros >= 2 && v === 3) { zeros = 0; continue; }
+        rbsp.push(v); zeros = v === 0 ? zeros + 1 : 0;
       }
-    } catch (_) {}
-    return 0;
+      let bit = 24;
+      function read() { if (bit >= rbsp.length * 8) throw Error('short SPS'); return (rbsp[bit >> 3] >> (7 - (bit++ & 7))) & 1; }
+      function ue() { let n = 0; while (!read()) { if (++n > 24) throw Error('invalid SPS'); } let v = 1; while (n--) v = v * 2 + read(); return v - 1; }
+      try {
+        ue(); // seq_parameter_set_id
+        if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].indexOf(profile) < 0) return 8;
+        const chroma = ue(); if (chroma > 3) return null;
+        if (chroma === 3) read();
+        const luma = ue(), chromaDepth = ue();
+        return luma <= 6 && chromaDepth <= 6 ? 8 + Math.max(luma, chromaDepth) : null;
+      } catch (_) { return null; }
+    }
+    function walk(start, end, path) {
+      for (let p = start; p + 8 <= end;) {
+        let size = u32(p), head = 8;
+        const type = tag(p + 4);
+        if (size === 1) {
+          if (p + 16 > end) break;
+          size = u32(p + 8) * 4294967296 + u32(p + 12); head = 16;
+          if (!Number.isSafeInteger(size)) break;
+        } else if (size === 0) size = end - p;
+        if (size < head) break;
+        const stop = p + size, available = Math.min(stop, end), data = p + head;
+        const next = { '': 'moov', moov: 'trak', trak: 'mdia', mdia: 'minf', minf: 'stbl', stbl: 'stsd' }[path];
+        let found = null;
+        if (type === next) found = walk(data + (type === 'stsd' ? 8 : 0), available, type);
+        else if (path === 'stsd' && ['avc1', 'avc3', 'hvc1', 'hev1'].indexOf(type) >= 0 && data + 78 <= available) {
+          found = walk(data + 78, available, type);
+        } else if ((path === 'hvc1' || path === 'hev1') && type === 'hvcC' && stop <= end && size >= head + 23 && b[data] === 1) {
+          found = { codec: 'hevc' };
+        } else if ((path === 'avc1' || path === 'avc3') && type === 'avcC' && stop <= end && size >= head + 7 && b[data] === 1 && (b[data + 4] & 252) === 252 && (b[data + 5] & 224) === 224) {
+          const profile = b[data + 1], count = b[data + 5] & 31;
+          let q = data + 6, depth = null, valid = count > 0;
+          for (let i = 0; i < count && valid; i++) {
+            if (q + 2 > stop) { valid = false; break; }
+            const n = b[q] * 256 + b[q + 1]; q += 2;
+            if (!n || q + n > stop) { valid = false; break; }
+            const d = spsDepth(q, q + n, profile);
+            if (d !== null) depth = depth === null ? d : Math.max(depth, d);
+            q += n;
+          }
+          if (valid && q < stop) {
+            const pps = b[q++]; valid = pps > 0;
+            for (let i = 0; i < pps && valid; i++) {
+              if (q + 2 > stop) { valid = false; break; }
+              const n = b[q] * 256 + b[q + 1]; q += 2;
+              if (!n || q + n > stop) valid = false;
+              q += n;
+            }
+            if (valid) found = { codec: 'h264', profile: profile, depth: depth };
+          }
+        }
+        if (found) return found;
+        if (stop > end) break;
+        p = stop;
+      }
+      return null;
+    }
+    return walk(0, b.length, '');
+  }
+
+  async function probeCodec(url, ctx) {
+    if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
+    const remaining = ctx && typeof ctx.deadline === 'number' ? ctx.deadline - Date.now() : 6000;
+    if (remaining <= 0) fail('TIMEOUT', '播放解析已超时');
+    const res = await hg.http.fetch({ url, headers: Object.assign({ Range: 'bytes=0-65535' }, streamHeaders()), responseType: 'bytes', timeoutMs: Math.min(6000, remaining), retry: 0, maxBytes: 65536, signal: ctx && ctx.signal });
+    if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
+    if (!res.ok) fail(res.status === 429 ? 'RATE_LIMITED' : 'UPSTREAM_ERROR', '视频头部请求失败（HTTP ' + res.status + '），请稍后重试');
+    // 未从字节零开始的部分响应不能按文件头解释。
+    const range = res.headers && res.headers['content-range'];
+    if (res.status === 206 && range && !/^bytes 0-\d+\/\d+$/i.test(range)) fail('UPSTREAM_ERROR', '视频头部范围响应不正确，请重试');
+    return mp4Codec(res.data);
+  }
+
+  async function selectStreams(urls, params, ctx, asGuest) {
+    const usable = [], unknown = [];
+    let blocked = null, probeError = null;
+    const codecs = params && params.codecs || hg.env && hg.env.media && hg.env.media.codecs || [];
+    // 最多四个公开候选、每个最多 64 KiB；不猜测路径或请求受限高清页。
+    for (let i = 0; i < Math.min(urls.length, 4); i++) {
+      const u = absUrl(urls[i]), format = guessFormat(u);
+      let info = null;
+      if (format === 'progressive') {
+        try { info = await probeCodec(u, ctx); }
+        catch (e) {
+          if (!e || ['NETWORK', 'UPSTREAM_ERROR'].indexOf(e.code) < 0) throw e;
+          probeError = probeError || e;
+          continue;
+        }
+      }
+      const incompatible = info && (info.codec === 'hevc' ? codecs.indexOf('hevc') < 0 :
+        [110, 122, 244].indexOf(info.profile) >= 0 || info.depth > 8);
+      if (incompatible) { blocked = blocked || info; continue; }
+      const stream = { url: u, kind: 'media', format: format, headers: streamHeaders(), label: (asGuest ? '游客线路' : '线路') + ' ' + (i + 1) };
+      if (info) stream.codec = info.codec;
+      const confirmed = info && (info.codec === 'hevc' || info.depth === 8 && [66, 77, 88, 100].indexOf(info.profile) >= 0);
+      (confirmed ? usable : unknown).push(stream);
+      // 首个已验证兼容候选即足够；其余旧签名不应拖慢或破坏正常首播。
+      if (usable.length) break;
+    }
+    if (usable.length) return usable;
+    if (probeError) throw probeError;
+    if (!blocked && unknown.length) return unknown;
+    if (blocked) {
+      const name = blocked.codec === 'hevc' ? 'HEVC' : 'H.264 ' + (blocked.profile === 110 ? 'High 10' : 'profile ' + blocked.profile);
+      fail('UNSUPPORTED', '当前内置播放路径不支持此视频的 ' + name + (blocked.depth ? '（' + blocked.depth + ' 位）' : '') + '。已检查的公开地址中未找到已确认兼容的版本；可在站点查看是否有获准访问的 H.264 8 位或 HEVC 版本，或在播放设置中换源。重试同一地址不能改变编码');
+    }
+    fail('UPSTREAM_CHANGED', '未取得可用播放地址');
   }
 
   function streamHeaders() {
@@ -745,8 +852,14 @@ export default function (hg) {
         const pageUrl = videoUrl(vk);
         // 0) 两小时内解析过的地址直接复用：不重开作品页，也就不会再消耗账号当日额度（只存地址，不存 Cookie）
         const cached = await cachedUrl(vk);
-        if (cached) {
-          return { streams: [{ url: cached, kind: 'media', format: guessFormat(cached), headers: streamHeaders(), label: '复用线路（不占额度）' }] };
+        if (cached && (!params || params.reason !== 'refresh')) {
+          try {
+            const streams = await selectStreams([cached], params, ctx, false);
+            return { streams: streams };
+          } catch (e) {
+            // 旧缓存不能绕过校验；已知不兼容时重新读取公开候选，不反复交给播放器。
+            if (!e || e.code !== 'UNSUPPORTED') throw e;
+          }
         }
         let html = await fetchHtml(pageUrl, ctx);
         const verify = accountOriginMem ? verifyGate(html) : '';
@@ -789,13 +902,17 @@ export default function (hg) {
         const signPage = asGuest && guestBase ? guestBase + '/view_video.php?viewkey=' + vk : videoUrl(vk);
         const real = await vlkUrl(html, signPage, ctx, { guest: asGuest, base: asGuest ? guestBase : '' });
         if (real) urls.push(real);
-        // 2) 兜底：strencode2(escape) 解码 + 注释里的 <source>
-        const fb = decodeStrencode(html);
+        // 注释内的旧 source/脚本不是当前候选；包括未闭合注释（余下正文均属注释）。
+        // 输入已由页面请求的 8 MiB maxBytes 约束；这里只做有界的单次剔除，不执行页面脚本。
+        const activeHtml = html.replace(/<!--[\s\S]*?(?:--!?>|$)/g, '');
+        // 2) 兜底：现有 strencode2(escape) 地址提取；不处理注释中的旧调用。
+        const fb = decodeStrencode(activeHtml);
         for (let i = 0; i < fb.length; i++) if (urls.indexOf(fb[i]) < 0) urls.push(fb[i]);
-        // 3) 最后兜底：<source>（多在 HTML 注释里，常为旧节点）
-        const srcRe = /<source src=["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/g;
+        // 3) 当前 HTML source；script/style/textarea/title 中的文本不是 source 节点。
+        const sourceMarkup = activeHtml.replace(/<(script|style|textarea|title)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+        const srcRe = /<source\b[^>]*\bsrc=["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/gi;
         let m;
-        if (!urls.length) while ((m = srcRe.exec(html))) if (urls.indexOf(m[1]) < 0) urls.push(m[1]);
+        while ((m = srcRe.exec(sourceMarkup))) if (urls.indexOf(m[1]) < 0) urls.push(m[1]);
         if (!urls.length) {
           const host = new URL(videoUrl(vk)).hostname;
           // 页面正文摘要：下次再遇到「既不是游客门也不是额度页」的结构，能直接从日志看出站点写了什么，
@@ -825,22 +942,10 @@ export default function (hg) {
             (playerMarkup ? '有播放器标签但没有可用播放地址' : '页面未提供播放器标签或可用播放地址') + '）' +
             (excerpt ? '。页面正文开头：「' + excerpt + '」' : '') + '。尚无证据表明作品已删除');
         }
-        const mp4 = absUrl(urls[0]);
-        if (guessFormat(mp4) === 'progressive') {
-          const profile = await avcProfile(mp4, ctx);
-          if (profile === 110 || profile === 122 || profile === 244) {
-            const e = new hg.PluginError('UNSUPPORTED', '这部视频是 10 位色深（H.264 ' + (profile === 110 ? 'High 10' : 'profile ' + profile) + '），iPhone 的播放器无法解码，站点也没有提供其它清晰度');
-            throw e;
-          }
-        }
-        const finalUrls = urls.map(absUrl);
-        // 缓存首条地址，2 小时内重看同一作品不再请求作品页（额度只按作品页渲染计）
-        if (finalUrls.length) await cacheUrl(vk, finalUrls[0]);
-        return {
-          streams: finalUrls.map(function (u, i) {
-            return { url: u, kind: 'media', format: guessFormat(u), headers: streamHeaders(), label: (asGuest ? '游客线路' : '线路') + ' ' + (i + 1) };
-          }),
-        };
+        const streams = await selectStreams(urls, params, ctx, asGuest);
+        // 只缓存实际选中的兼容候选；未知元数据不伪装为已验证编码。
+        await cacheUrl(vk, streams[0].url);
+        return { streams: streams };
       },
     },
   };
