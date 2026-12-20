@@ -628,6 +628,12 @@ export default function (hg) {
     return walk(0, b.length, '');
   }
 
+  // 固定字段的本地诊断：不记录 URL、请求头、正文、账号或原始异常消息。
+  // 使用宿主现成插件日志/诊断导出，用户可在本人已登录 App 内重试原条目后导出。
+  function codecDiagnostic(stage, fields) {
+    if (hg.log && hg.log.info) hg.log.info('91codec20 ' + JSON.stringify(Object.assign({ stage: stage }, fields)));
+  }
+
   async function probeCodec(url, ctx) {
     if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
     const remaining = ctx && typeof ctx.deadline === 'number' ? ctx.deadline - Date.now() : 6000;
@@ -638,13 +644,16 @@ export default function (hg) {
     // 未从字节零开始的部分响应不能按文件头解释。
     const range = res.headers && res.headers['content-range'];
     if (res.status === 206 && range && !/^bytes 0-\d+\/\d+$/i.test(range)) fail('UPSTREAM_ERROR', '视频头部范围响应不正确，请重试');
-    return mp4Codec(res.data);
+    const info = mp4Codec(res.data);
+    codecDiagnostic('head', { status: res.status, bytes: res.data.length, codec: info ? info.codec : 'unknown', profile: info && info.profile || null, depth: info && info.depth || null });
+    return info;
   }
 
   async function selectStreams(urls, params, ctx, asGuest) {
     const usable = [], unknown = [];
     let blocked = null, probeError = null;
     const codecs = params && params.codecs || hg.env && hg.env.media && hg.env.media.codecs || [];
+    codecDiagnostic('candidates', { count: urls.length, limit: Math.min(urls.length, 4), h264: codecs.indexOf('h264') >= 0, hevc: codecs.indexOf('hevc') >= 0 });
     // 最多四个公开候选、每个最多 64 KiB；不猜测路径或请求受限高清页。
     for (let i = 0; i < Math.min(urls.length, 4); i++) {
       const u = absUrl(urls[i]), format = guessFormat(u);
@@ -652,6 +661,7 @@ export default function (hg) {
       if (format === 'progressive') {
         try { info = await probeCodec(u, ctx); }
         catch (e) {
+          codecDiagnostic('probe-error', { candidate: i + 1, code: e && ['NETWORK', 'UPSTREAM_ERROR', 'TIMEOUT', 'CANCELLED', 'RATE_LIMITED', 'UNSUPPORTED', 'INVALID_ARGUMENT'].indexOf(e.code) >= 0 ? e.code : 'INTERNAL' });
           if (!e || ['NETWORK', 'UPSTREAM_ERROR'].indexOf(e.code) < 0) throw e;
           probeError = probeError || e;
           continue;
@@ -659,6 +669,7 @@ export default function (hg) {
       }
       const incompatible = info && (info.codec === 'hevc' ? codecs.indexOf('hevc') < 0 :
         [110, 122, 244].indexOf(info.profile) >= 0 || info.depth > 8);
+      codecDiagnostic('candidate', { candidate: i + 1, format: format, codec: info ? info.codec : 'unknown', profile: info && info.profile || null, depth: info && info.depth || null, decision: incompatible ? 'blocked' : info ? 'metadata' : 'unverified' });
       if (incompatible) { blocked = blocked || info; continue; }
       const stream = { url: u, kind: 'media', format: format, headers: streamHeaders(), label: (asGuest ? '游客线路' : '线路') + ' ' + (i + 1) };
       if (info) stream.codec = info.codec;
@@ -667,9 +678,12 @@ export default function (hg) {
       // 首个已验证兼容候选即足够；其余旧签名不应拖慢或破坏正常首播。
       if (usable.length) break;
     }
+    codecDiagnostic('selection', { confirmed: usable.length, unknown: unknown.length, blocked: !!blocked, probeError: !!probeError, outcome: usable.length ? 'confirmed' : unknown.length ? 'unverified' : probeError ? 'probe-error' : 'unsupported' });
     if (usable.length) return usable;
+    // 不把另一条已知坏地址的结论传给未知候选；按原有未知媒体路径交播放器尝试。
+    // NETWORK/UPSTREAM_ERROR 仅在没有可返回候选时传播；取消/超时/权限等早已原样终止。
+    if (unknown.length) return unknown;
     if (probeError) throw probeError;
-    if (!blocked && unknown.length) return unknown;
     if (blocked) {
       const name = blocked.codec === 'hevc' ? 'HEVC' : 'H.264 ' + (blocked.profile === 110 ? 'High 10' : 'profile ' + blocked.profile);
       fail('UNSUPPORTED', '当前内置播放路径不支持此视频的 ' + name + (blocked.depth ? '（' + blocked.depth + ' 位）' : '') + '。已检查的公开地址中未找到已确认兼容的版本；可在站点查看是否有获准访问的 H.264 8 位或 HEVC 版本，或在播放设置中换源。重试同一地址不能改变编码');

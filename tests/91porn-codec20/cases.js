@@ -80,8 +80,12 @@ export async function run(factory) {
     const h = host(page(['unknown.mp4']), { 'unknown.mp4': new Uint8Array([0, 0, 0, 1, 97,118,99,67,1,110]) });
     check(!(await play(h)).streams[0].codec, 'no metadata claim');
   });
-  test('unknown candidate cannot override confirmed incompatible first stream', async () => {
-    const h = host(page(['ten.mp4','unknown.mp4']), { 'ten.mp4': high, 'unknown.mp4': new Uint8Array(20) }); await rejects(h, 'UNSUPPORTED');
+  test('known incompatible candidate does not reject a declared unknown fallback', async () => {
+    const h = host(page(['ten.mp4','unknown.mp4']), { 'ten.mp4': high, 'unknown.mp4': new Uint8Array(20) });
+    const result = await play(h);
+    check(result.streams.length === 1 && result.streams[0].url.endsWith('/unknown.mp4') && !result.streams[0].codec, 'return only unknown, not verified codec');
+    const cached = JSON.stringify(h.store.get('91porn:urlcache:v1'));
+    check(cached.includes('unknown.mp4') && !cached.includes('ten.mp4'), 'never cache blocked High10');
   });
   for (const code of ['NETWORK', 'TIMEOUT', 'CANCELLED', 'RATE_LIMITED', 'UPSTREAM_ERROR']) test('preserves ' + code, async () => {
     const h = host(page(['error.mp4']), { 'error.mp4': new PluginError(code, 'neutral failure') }); await rejects(h, code);
