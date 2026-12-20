@@ -1,7 +1,7 @@
 export const meta = {
   id: 'mwxk62',
   name: 'KKAV',
-  version: '1.1.6',
+  version: '1.1.7',
   protocol: 1,
   description: 'KKAV 动态入口，保留旧 API 兼容并适配公开静态首页、分类分页和详情。静态作品使用独立 ID，不覆盖旧记录；静态播放、搜索和封面尚未适配。',
   author: 'community',

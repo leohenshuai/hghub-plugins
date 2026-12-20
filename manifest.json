@@ -5,14 +5,14 @@
     {
       "id": "91porn",
       "name": "91porn",
-      "version": "1.1.8",
+      "version": "1.1.9",
       "description": "91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。",
       "url": "plugins/91porn.js"
     },
     {
       "id": "avjb",
       "name": "AVJB",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "AVJB（avjb.com）：分类（运行时从站点分类页解析）、搜索、免费视频 HLS 播放。会员/金币/VIP 内容游客无法播放，已在列表中过滤。",
       "url": "plugins/avjb.js"
     },
@@ -89,8 +89,8 @@
     {
       "id": "mwxk62",
       "name": "KKAV",
-      "version": "1.1.6",
-      "description": "KKAV 动态入口点播源，保留 JSON/ENC3 接口兼容。当前官方域名可达但旧接口返回 HTML，首页和分类尚未恢复；本版修正接口结构变化、HTTP 错误与网络故障的诊断分类，未新增可用接口。",
+      "version": "1.1.7",
+      "description": "KKAV 动态入口，保留旧 API 兼容并适配公开静态首页、分类分页和详情。静态作品使用独立 ID，不覆盖旧记录；静态播放、搜索和封面尚未适配。",
       "url": "plugins/mwxk62.js"
     },
     {

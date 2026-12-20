@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avjb',
   name: 'AVJB',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
   description: 'AVJB（avjb.com）：分类（运行时从站点分类页解析）、搜索、免费视频 HLS 播放。会员/金币/VIP 内容游客无法播放，已在列表中过滤。',
   author: 'community',
