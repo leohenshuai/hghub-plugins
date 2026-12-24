@@ -1,7 +1,7 @@
 export const meta = {
   id: 'xingya',
   name: '星芽短剧',
-  version: '1.0.4',
+  version: '1.0.5',
   protocol: 1,
   description: '星芽短剧 App 接口：分类、搜索、详情与直链播放。登录令牌保存在插件存储中。',
   author: 'community',
@@ -207,7 +207,7 @@ export default function (hg) {
         if (!q) return { items: [], next: null };
         const body = await getJson(origin() + '/v3/search', ctx, '搜索', {
           method: 'POST',
-          json: { text: encodeURIComponent(q) },
+          json: { text: q },
         });
         const rows = body.data && body.data.theater && body.data.theater.search_data;
         return { items: mapList(rows), next: null };

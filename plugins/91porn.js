@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.9',
+  version: '1.1.10',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -19,22 +19,6 @@ export const meta = {
 const SITE = 'https://91porn.com';
 const MIRROR = 'https://sp2026.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-// 主站 91porn.com 有 Cloudflare 人机验证：cf_clearance 绑定「过验证时那一刻的 UA」，差一个版本号就 403。
-// 插件拿不到 WKWebView 的 UA，只能在 403 时按候选逐个试，命中后记下来（同一会话内不再试）。
-const UA_KEY = '91porn:ua:v1';
-const SAFARI_UA = (function () {
-  // 覆盖 iOS 16~27 的主/次版本；只有首次遇到 403 验证页时才会逐个试，命中后缓存，不会反复消耗
-  const out = [];
-  for (let major = 27; major >= 16; major--) {
-    for (let minor = 6; minor >= 0; minor -= 6) {
-      const v = major + '_' + minor;
-      out.push('Mozilla/5.0 (iPhone; CPU iPhone OS ' + v + ' like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/' +
-        major + '.' + minor + ' Mobile/15E148 Safari/604.1');
-    }
-  }
-  return out;
-})();
-
 const CATEGORIES = [
   { id: 'latest', label: '最近更新', q: '' },
   { id: 'ori', label: '91原创', q: 'category=ori&viewtype=basic' },
@@ -51,7 +35,7 @@ const CATEGORIES = [
 ];
 
 export default function (hg) {
-  // 主站若返回 403，自动切到已配置的 sp2026 镜像；报告 2026-11-27 实测主站 403、镜像 200。
+  // 仅网络和上游故障可切换；访问限制、人工验证不重试。
   // endpoint.current 仍保留用户所选线路，自动切换只在本次插件实例内生效。
   let autoOrigin = '', accountOriginMem = '', accountEpoch = 0;
   const ACCOUNT_ORIGIN = '91porn:accountOrigin:v1';
@@ -73,26 +57,13 @@ export default function (hg) {
 
   // 免责声明页只是一个链接，index.php / v.php 可直接访问；语言靠 Cookie language=cn_CN 切到简体中文标题。
   // 游客仍显式选择语言；登录后必须去掉显式 Cookie，否则会覆盖宿主的网页登录会话。
-  let uaOverride = '';
+  function headers() { return { 'User-Agent': UA, Referer: origin() + '/' }; }
 
-  function headers(target) {
-    const isMain = !!(target && target.origin === SITE);
-    return { 'User-Agent': isMain && uaOverride ? uaOverride : UA, Referer: origin() + '/' };
-  }
-
-  async function loadUa() {
-    if (uaOverride) return uaOverride;
-    try {
-      if (!hg.storage || !hg.storage.get) return '';
-      const v = await hg.storage.get(UA_KEY);
-      if (v && typeof v === 'object' && v.origin === SITE && typeof v.ua === 'string') uaOverride = v.ua;
-      else if (typeof v === 'string' && v.indexOf('iPhone') >= 0) uaOverride = v;
-    } catch (e) {}
-    return uaOverride;
-  }
-
-  function isChallenge(res) {
-    return !!res && res.status === 403 && /Just a moment|安全验证|challenge|cf-chl|cf-browser-verification/i.test(String(res.data || ''));
+  function requireInteraction(res) {
+    const html = String(res.data || '');
+    if (/<title[^>]*>\s*(?:Just a moment|安全验证|Attention Required!|Access denied)|cf-chl-|id=["']challenge-form|\/cdn-cgi\/challenge-platform/i.test(html)) {
+      fail('INTERACTION_REQUIRED', '站点需要人工验证。请从插件账号打开同站网页登录，完成验证、登录后重试分类。');
+    }
   }
 
   function fail(code, message, extra) {
@@ -109,10 +80,8 @@ export default function (hg) {
     // guest:true 强制匿名会话（不注入宿主账号 Cookie），用于额度耗尽后的 7 天外降级
     const forceGuest = !!(extra && extra.guest === true);
     const useAccount = !forceGuest && ((saved && target.origin === saved) || (extra && extra.account === true && knownOrigin(target.origin)));
-    if (target.origin === SITE) await loadUa();
-    const build = function (ua) {
-      const h = headers(target);
-      if (ua) h['User-Agent'] = ua;
+    const build = function () {
+      const h = headers();
       if (useAccount) h['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
       else h.Cookie = 'language=cn_CN';
       if (extra && extra.referer) h.Referer = extra.referer;
@@ -130,25 +99,9 @@ export default function (hg) {
       if (extra && extra.body !== undefined) { req.method = 'POST'; req.body = extra.body; req.retry = 0; }
       return req;
     };
-    const res = await hg.http.fetch(build(''));
-    // 主站 Cloudflare：cf_clearance 与过验证时的 UA 绑定，换 UA 逐试，命中即记住
-    if (target.origin === SITE && isChallenge(res) && hg.storage && hg.storage.set) {
-      const tried = [uaOverride || UA];
-      for (let i = 0; i < SAFARI_UA.length; i++) {
-        const ua = SAFARI_UA[i];
-        if (tried.indexOf(ua) >= 0) continue;
-        tried.push(ua);
-        if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
-        let r2;
-        try { r2 = await hg.http.fetch(build(ua)); } catch (e) { continue; }
-        if (r2 && !isChallenge(r2) && r2.ok) {
-          uaOverride = ua;
-          try { await hg.storage.set(UA_KEY, { origin: SITE, ua: ua }); } catch (e) {}
-          if (hg.log && hg.log.info) hg.log.info('主站人机验证已通过（UA ' + ua.slice(-40) + '）');
-          return r2;
-        }
-      }
-    }
+    const res = await hg.http.fetch(build());
+    if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
+    if (res.status === 403 || res.ok) requireInteraction(res);
     return res;
   }
 
@@ -173,6 +126,8 @@ export default function (hg) {
       try {
         // 每站最多 6 秒、不在坏站原地重试，给镜像及后续解析留出调用预算。
         const res = await request(base + parsed.pathname + parsed.search, ctx, { referer: base + '/', timeoutMs: 6000, retry: 0 });
+        if (res.status === 403) fail('INTERACTION_REQUIRED', '站点拒绝访问（HTTP 403），请检查该站访问权限或从插件账号重新网页登录。');
+        if (res.status === 429) fail('RATE_LIMITED', '站点请求过于频繁，请稍后重试');
         if (res.ok) {
           // 不把「200 的人机验证/空页」记成健康线路。
           const body = String(res.data || '');
@@ -183,7 +138,7 @@ export default function (hg) {
           if (i && hg.log && hg.log.info) hg.log.info('主线路不可用，已自动切换到 ' + base);
           return res.data;
         }
-        const retryable = [403, 408, 429].indexOf(res.status) >= 0 || res.status >= 500;
+        const retryable = res.status === 408 || res.status >= 500;
         if (!retryable) fail(res.status === 404 ? 'NOT_FOUND' : res.status === 401 ? 'AUTH_REQUIRED' : 'UPSTREAM_CHANGED', '页面请求失败（HTTP ' + res.status + '），不自动换站');
         fail('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）');
       } catch (e) {
@@ -743,8 +698,11 @@ export default function (hg) {
           fail('UNSUPPORTED', '当前 App 不支持内置网页登录，请安装带 iOS 登录入口的新版 HGhub；游客播放不受影响');
         }
         const epoch = ++accountEpoch;
-        await hg.webview.open({ url: base + '/login.php', title: '91porn 登录 · ' + new URL(base).hostname,
-          doneWhen: { urlPrefix: base + '/index.php', cookieNames: ['CLIPSHARE'] }, timeoutSec: 600 });
+        const manual = hg.env.features.includes('webview.manual-completion');
+        const doneWhen = { urlPrefix: base + '/index.php', cookieNames: ['CLIPSHARE'] };
+        if (manual) doneWhen.manual = true;
+        await hg.webview.open({ url: base + '/login.php', title: manual ? '临时窗口：重新登录并完成验证后点完成' : '91porn 登录 · ' + new URL(base).hostname,
+          doneWhen, timeoutSec: 600 });
         if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '登录已取消');
         const user = await readAccount(base, ctx);
         if (epoch !== accountEpoch || (ctx && ctx.signal && ctx.signal.aborted)) fail('CANCELLED', '账号操作已更新，请重试');

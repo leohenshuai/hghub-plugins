@@ -1,7 +1,7 @@
 export const meta = {
   id: 'haose',
   name: '好色TV',
-  version: '1.0.2',
+  version: '1.0.3',
   protocol: 1,
   description: '好色TV（boot.pirvmpmir.cc）：成人视频、好色短剧、好色黑料（图文帖内嵌视频）、精选分类与搜索。播放走站点 playback 接口，封面为 AES-CBC 加密图。',
   author: 'community',
@@ -88,7 +88,7 @@ export default function (hg) {
 
   // 下一页：以 <link rel="next"> 为准；越界页站点返回 404
   function nextHref(html) {
-    const m = html.match(/<link rel="next" href="([^"]+)"/);
+    const m = html.match(/<link rel="next" href="([^"]+)"/) || html.match(/<a [^>]*href="([^"]+)"[^>]*rel="next"/);
     if (!m) return '';
     try { return new URL(m[1].replace(/&amp;/g, '&')).pathname; } catch (_) { return m[1]; }
   }

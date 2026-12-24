@@ -18,10 +18,11 @@ async function test(name, steps, expected, opts={}) {
  console.log('PASS',name);pass++;
 }
 const good=()=>({ok:true,status:200,data:'valid html'});
-for(const status of [403,408,429,500,502,503])await test('HTTP '+status,[{ok:false,status},good()],2,{sticky:true});
+for(const [status,code] of [[403,'INTERACTION_REQUIRED'],[429,'RATE_LIMITED']])await test('HTTP '+status,[{ok:false,status}],1,{code});
+for(const status of [408,500,502,503])await test('HTTP '+status,[{ok:false,status},good()],2,{sticky:true});
 for(const code of ['NETWORK','TIMEOUT'])await test(code,[new PluginError(code,'bad'),good()],2);
 await test('healthy main',[good()],1);
-await test('challenge page',[{ok:true,status:200,data:'<title>Just a moment</title>'},good()],2);
+await test('challenge page',[{ok:true,status:200,data:'<title>Just a moment</title>'}],1,{code:'INTERACTION_REQUIRED'});
 for(const [status,code] of [[401,'AUTH_REQUIRED'],[404,'NOT_FOUND']])await test('no retry '+status,[{ok:false,status}],1,{code});
 for(const code of ['CANCELLED','CONTENT_LOCKED','AUTH_REQUIRED'])await test('no retry '+code,[new PluginError(code,'stop')],1,{code});
 await test('all failed',[new PluginError('NETWORK','a'),new PluginError('TIMEOUT','b')],2,{code:'TIMEOUT'});

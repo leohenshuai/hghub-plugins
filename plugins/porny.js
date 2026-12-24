@@ -1,7 +1,7 @@
 export const meta = {
   id: 'porny',
   name: '91Porny（九色）',
-  version: '1.0.1',
+  version: '1.0.2',
   protocol: 1,
   description: '91Porny / 九色（91porny.com）：14 个榜单分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -41,6 +41,8 @@ export default function (hg) {
 
   async function fetchHtml(url, ctx) {
     const res = await hg.http.fetch({ url, headers: headers(), responseType: 'text', timeoutMs: 15000, retry: 1, credentials: 'omit', maxBytes: 6 * 1024 * 1024, signal: ctx && ctx.signal });
+    // 搜索零结果时站点返回 404，但页面带明确提示；交给列表解析得到空结果
+    if (res.status === 404 && url.indexOf('/search?') > 0 && hg.html.parse(res.data).select('#resultPage > p').some(function (n) { return n.text().indexOf('未找到相关内容') >= 0; })) return '';
     if (!res.ok) fail('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）');
     return res.data;
   }

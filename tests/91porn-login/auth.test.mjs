@@ -68,7 +68,7 @@ await test('restored session reaches actual playback signing on the same origin 
 });
 await test('guest mirror failover also updates signing Referer',async()=>{
  const h=setup({fetch:async req=>{
-  if(req.url.startsWith(MAIN))return {ok:false,status:403,data:'blocked',url:req.url};
+  if(req.url.startsWith(MAIN))return {ok:false,status:503,data:'down',url:req.url};
   if(req.method==='POST')return {ok:true,status:200,data:JSON.stringify({u:'https://media.fixture.invalid/public.mp4'}),url:req.url};
   if(req.responseType==='bytes')return {ok:true,status:206,data:new Uint8Array(16),url:req.url};
   return {ok:true,status:200,data:publicPage+'<script>var vbG="g";var vbGT="t";</script>',url:req.url};

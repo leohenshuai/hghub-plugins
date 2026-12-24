@@ -5,21 +5,21 @@
     {
       "id": "91porn",
       "name": "91porn",
-      "version": "1.1.9",
+      "version": "1.1.10",
       "description": "91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。",
       "url": "plugins/91porn.js"
     },
     {
       "id": "avjb",
       "name": "AVJB",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "AVJB（avjb.com）：分类（运行时从站点分类页解析）、搜索、免费视频 HLS 播放。会员/金币/VIP 内容游客无法播放，已在列表中过滤。",
       "url": "plugins/avjb.js"
     },
     {
       "id": "avtoday",
       "name": "avtoday",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "url": "plugins/avtoday.js",
       "description": "avtoday：分类、搜索、详情与 HLS 播放。"
     },
@@ -47,7 +47,7 @@
     {
       "id": "haose",
       "name": "好色TV",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "好色TV（boot.pirvmpmir.cc）：成人视频、好色短剧、好色黑料（图文帖内嵌视频）、精选分类与搜索。播放走站点 playback 接口，封面为 AES-CBC 加密图。",
       "url": "plugins/haose.js"
     },
@@ -82,28 +82,28 @@
     {
       "id": "mrds",
       "name": "每日大赛",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "每日大赛（mrds.com，吃瓜站，含多条镜像线路可切换）：15 个栏目、搜索、详情与 HLS 播放。",
       "url": "plugins/mrds.js"
     },
     {
       "id": "mwxk62",
       "name": "KKAV",
-      "version": "1.1.7",
-      "description": "KKAV 动态入口，保留旧 API 兼容并适配公开静态首页、分类分页和详情。静态作品使用独立 ID，不覆盖旧记录；静态播放、搜索和封面尚未适配。",
+      "version": "1.1.8",
+      "description": "KKAV 动态入口，保留旧 API 兼容并适配公开静态首页、分类分页和详情。静态作品使用独立 ID，不覆盖旧记录；静态播放和封面尚未适配。",
       "url": "plugins/mwxk62.js"
     },
     {
       "id": "porna91",
       "name": "91Porna",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "91Porna（91porna.com）：12 个榜单分类、搜索、详情与 HLS 播放（播放接口 + CDN 鉴权头）。",
       "url": "plugins/porna91.js"
     },
     {
       "id": "pornhub",
       "name": "Pornhub",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "url": "plugins/pornhub.js",
       "description": "Pornhub：分类、搜索、详情与 HLS 播放。"
     },
@@ -117,7 +117,7 @@
     {
       "id": "porny",
       "name": "91Porny（九色）",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "91Porny / 九色（91porny.com）：14 个榜单分类、搜索、详情与 HLS 播放。",
       "url": "plugins/porny.js"
     },
@@ -138,14 +138,14 @@
     {
       "id": "xhamster",
       "name": "xHamster",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "url": "plugins/xhamster.js",
       "description": "xHamster：分类、搜索、详情与多清晰度播放。"
     },
     {
       "id": "xingya",
       "name": "星芽短剧",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "url": "plugins/xingya.js",
       "description": "星芽短剧 App 接口：分类、搜索、详情与直链播放。登录令牌保存在插件存储中。"
     },

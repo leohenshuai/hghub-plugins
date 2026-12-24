@@ -1,7 +1,7 @@
 export const meta = {
   id: 'porna91',
   name: '91Porna',
-  version: '1.0.3',
+  version: '1.0.4',
   protocol: 1,
   description: '91Porna（91porna.com）：12 个榜单分类、搜索、详情与 HLS 播放（播放接口 + CDN 鉴权头）。',
   author: 'community',
@@ -93,9 +93,14 @@ export default function (hg) {
     return items;
   }
 
+  // 零结果页在结果区插入可见提示后列出推荐热门（隐藏的 .search-empty 模板在有结果时也存在，不能用）
+  function isNoResult(html) {
+    return hg.html.parse(html).select('#search-results > .dx-title').some(function (n) { return n.text().indexOf('没有找到') >= 0; });
+  }
+
   async function listUrl(url, page, ctx) {
     const html = await fetchHtml(url, ctx);
-    let items = pageMismatch(html, page) ? [] : parseCards(html);
+    let items = pageMismatch(html, page) || isNoResult(html) ? [] : parseCards(html);
     // 站点怪癖：第 2 页与第 1 页有大段重叠（如 20分钟以上 重叠 12 条）→ 第 2 页去掉第 1 页已出现的条目
     if (page === 2 && items.length && url.indexOf('&page=2') > 0) {
       try {

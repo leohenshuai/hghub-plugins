@@ -23,6 +23,8 @@ export async function runCases(factory, parseHTML) {
       else if(req.url===BASE+'/htms/list1/1.htm')data=list();
       else if(req.url===BASE+'/htms/list1/2.htm')data=list(2,2);
       else if(req.url===BASE+'/htm/play1/101.htm')data=detail;
+      else if(req.url===BASE+'/list.jsp?s=neutral')data=home.replace('Latest','搜索：<script>decodeURIComponent("neutral")</script>').replace('</section>','<nav class="pagination"><a class="active" href="/list.jsp?s=neutral&page=1">1</a><a href="/list.jsp?s=neutral&page=2">2</a></nav></section>');
+      else if(req.url===BASE+'/list.jsp?s=absent')data='<section class="section-content"><div class="container-header"><div class="t">搜索：<script>decodeURIComponent("absent")</script></div></div><div class="grid"></div><nav class="pagination"></nav></section>'+home;
       else throw Error('unexpected URL '+req.url);
       if(options.change){const x=options.change(req,{data,status});if(x){data=x.data;status=x.status;}}
       return {ok:status>=200&&status<300,status,data,url:req.url};
@@ -50,7 +52,11 @@ export async function runCases(factory, parseHTML) {
   await rejects(()=>h.api.catalog.list({categoryId:'html:list1',cursor:'2'},ctx),'INVALID_ARGUMENT');
   await rejects(()=>h.api.catalog.list({categoryId:'html:list1',cursor:'html:list2:2'},ctx),'INVALID_ARGUMENT');
   await rejects(()=>h.api.media.resolvePlayback({mediaId:'html:play1:101',episodeId:'1'},ctx),'UNSUPPORTED');
-  await rejects(()=>h.api.search.search({query:'neutral'},ctx),'UNSUPPORTED');
+  const hit=await h.api.search.search({query:'neutral'},ctx);
+  check(hit.items.length===2&&hit.next==='html:search:2:neutral','search results and pager');
+  const none=await h.api.search.search({query:'absent'},ctx);
+  check(none.items.length===0&&none.next===null,'unrelated recommendations excluded');
+  await rejects(()=>h.api.search.search({query:'absent',cursor:hit.next},ctx),'INVALID_ARGUMENT');
   for(const [status,code] of [[401,'AUTH_REQUIRED'],[402,'CONTENT_LOCKED'],[403,'INTERACTION_REQUIRED'],[429,'RATE_LIMITED'],[503,'UPSTREAM_ERROR']]){
     const x=host({cache:h.store.get('site:v2'),change:req=>req.url.endsWith('/1.htm')?{status,data:'neutral'}:null});
     await rejects(()=>x.api.catalog.list({categoryId:'html:list1'},ctx),code);check(x.calls.length===1,'terminal HTTP no alternate origin');

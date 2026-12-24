@@ -1,7 +1,7 @@
 export const meta = {
   id: 'avtoday',
   name: 'avtoday',
-  version: '1.0.4',
+  version: '1.0.5',
   protocol: 1,
   description: 'avtoday：分类、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -164,11 +164,14 @@ export default function (hg) {
         if (!q) return { items: [], next: null };
         const page = pageOf(params && params.cursor);
         const res = await hg.http.fetch({ url: origin() + '/search?s=' + encodeURIComponent(q) + '&page=' + page, headers: headers(), responseType: 'text', timeoutMs: 15000, signal: ctx && ctx.signal });
-        if (res.status === 403 || /Just a moment|cf-chl/.test(res.data || '')) fail('UPSTREAM_ERROR', '站点搜索被 Cloudflare 人机验证拦截，暂不可用；请从分类浏览');
+        if (res.status === 429) fail('RATE_LIMITED', '站点搜索请求过于频繁，请稍后再试');
+        if (res.status === 403 || /<title[^>]*>\s*Just a moment|cf-chl-|id=["']challenge-form/i.test(String(res.data || ''))) fail('INTERACTION_REQUIRED', '站点搜索受限，请先在站点完成验证或使用分类浏览');
         if (!res.ok) fail('UPSTREAM_ERROR', '搜索暂时不可用（HTTP ' + res.status + '）');
-        const html = res.data;
+        const html = String(res.data || '');
+        if (res.url && new URL(res.url).pathname !== '/search') fail('UPSTREAM_CHANGED', '站点未返回搜索页，已排除其他页面的推荐内容');
+        if (/沒有符合|没有符合|未找到相關|未找到相关|找不到符合|無搜尋結果|no results found/i.test(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<[^>]*>/g,' '))) return { items: [], next: null };
         const items = parseCards(html);
-        return { items, next: items.length ? String(page + 1) : null };
+        return { items, next: items.length && hasNext(html, page) ? String(page + 1) : null };
       },
     },
 
