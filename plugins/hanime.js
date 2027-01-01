@@ -1,7 +1,7 @@
 export const meta = {
   id: 'hanime',
   name: 'Hanime1',
-  version: '1.0.4',
+  version: '1.0.5',
   protocol: 1,
   description: 'Hanime1：分类、搜索、详情与直链播放。',
   author: 'community',
@@ -192,13 +192,13 @@ export default function (hg) {
         const episodeId = params && params.episodeId;
         if (!episodeId) fail('INVALID_ARGUMENT', '缺少分集 ID');
         const html = await fetchHtml(absUrl(episodeId), ctx);
-        // 2026-11 起播放地址在 <video><source src size="1080"> 里，多清晰度；旧版 JSON-LD contentUrl 作回退
+        // 2026-11 起播放地址在 <video><source src|data-src size="1080"> 里（2027-01 原始 HTML 改用 data-src 懒加载），多清晰度；旧版 JSON-LD contentUrl 作回退
         const doc = hg.html.parse(html);
         const streams = [];
         const seen = {};
-        const nodes = doc.select('video source[src]');
+        const nodes = doc.select('video source');
         for (let i = 0; i < nodes.length; i++) {
-          const url = (nodes[i].attr('src') || '').replace(/&amp;/g, '&');
+          const url = (nodes[i].attr('src') || nodes[i].attr('data-src') || '').replace(/&amp;/g, '&');
           if (!url || seen[url]) continue;
           seen[url] = 1;
           const h = parseInt(nodes[i].attr('size') || '', 10);

@@ -1,12 +1,13 @@
 export const meta = {
   id: 'mrds',
   name: '每日大赛',
-  version: '1.0.4',
+  version: '1.1.0',
   protocol: 1,
   description: '每日大赛（mrds.com，吃瓜站，含多条镜像线路可切换）：15 个栏目、搜索、详情与 HLS 播放。',
   author: 'community',
   kind: 'source',
   mature: true,
+  features: ['webview'],
   linkDomains: ['mrds.com', 'mrds66.com', 'opukapynj.cc', 'mmgbaa.cn', 'gyezbp.cn', 'ohjzmm.cn'],
   defaultHeaders: {
     Referer: 'https://mrds.com/',
@@ -77,7 +78,7 @@ export default function (hg) {
       try {
         res = await hg.http.fetch({ url: base + url.slice(parsed.origin.length),
           headers: Object.assign({}, headers(), { Referer: base + '/' }), responseType: 'text',
-          timeoutMs: Math.min(6000, left), retry: 0, credentials: 'omit', maxBytes: 6 * 1024 * 1024, signal: ctx && ctx.signal });
+          timeoutMs: Math.min(6000, left), retry: 0, credentials: 'include', maxBytes: 6 * 1024 * 1024, signal: ctx && ctx.signal });
       } catch (e) {
         if (!e || ['NETWORK', 'TIMEOUT'].indexOf(e.code) < 0) throw e;
         last = e; continue;
@@ -86,6 +87,10 @@ export default function (hg) {
       if (res.status === 404) { if (allow404) return ''; fail('NOT_FOUND', '页面不存在'); }
       if (res.status === 401) fail('AUTH_REQUIRED', '页面需要登录');
       if (res.status === 429) fail('RATE_LIMITED', '站点请求过于频繁，请稍后重试');
+      // 站点的浏览器检查页（403 或 200 的 Loading 页）：不在插件里代算校验值，交给内置网页完成
+      if (/sessionStorage\.getItem\("mdchn"\)|document\.cookie="mdv="/.test(String(res.data || ''))) {
+        fail('INTERACTION_REQUIRED', '站点要求浏览器验证：请到“每日大赛”插件设置里点“网页验证”，页面加载出内容后点完成');
+      }
       if (res.status === 403 || res.status === 408 || res.status >= 500) {
         last = new hg.PluginError('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）'); continue;
       }
@@ -165,6 +170,34 @@ export default function (hg) {
           { id: 'mrds66', label: '线路 www.mrds66.com', url: 'https://www.mrds66.com' },
           { id: 'capital', label: '线路 capital.opukapynj.cc', url: 'https://capital.opukapynj.cc' },
         ];
+      },
+    },
+
+    auth: {
+      getMethods() {
+        return { methods: [{ id: 'web-verify', label: '网页验证（无需账号）' }] };
+      },
+      async submit(params, ctx) {
+        if (!params || params.methodId !== 'web-verify') fail('INVALID_ARGUMENT', '未知验证方式');
+        const features = (hg.env && hg.env.features) || [];
+        if (features.indexOf('webview') < 0 || features.indexOf('webview.manual-completion') < 0 || !hg.webview) {
+          fail('UNSUPPORTED', '当前 App 版本不支持网页验证，请更新 HGhub');
+        }
+        const base = origin();
+        await hg.webview.open({ url: base + '/', title: '等首页内容出现后点完成', doneWhen: { urlPrefix: base + '/', manual: true }, timeoutSec: 300 });
+        if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '验证已取消');
+        await fetchHtml(base + '/', ctx);   // 仍是验证页会原样抛 INTERACTION_REQUIRED，不报成功
+        await hg.storage.set('verified', base);
+        return { status: 'ok', user: { id: base, name: '已完成网页验证', description: new URL(base).hostname } };
+      },
+      async getProfile() {
+        const base = await hg.storage.get('verified');
+        return base ? { id: base, name: '已完成网页验证', description: '仅保存站点验证会话' } : null;
+      },
+      async logout() {
+        const base = await hg.storage.get('verified');
+        if (base) await hg.cookies.clear({ url: base + '/' });
+        await hg.storage.delete('verified');
       },
     },
 
