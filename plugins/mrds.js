@@ -1,7 +1,7 @@
 export const meta = {
   id: 'mrds',
   name: '每日大赛',
-  version: '1.1.1',
+  version: '1.1.2',
   protocol: 1,
   description: '每日大赛（mrds.com，吃瓜站，含多条镜像线路可切换）：15 个栏目、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -129,6 +129,14 @@ export default function (hg) {
     return /<li class="next">\s*<a\b/.test(html.slice(i, html.indexOf('</ul>', i)));
   }
 
+  // 封面地址：2027-01 起放在 z-bg-loader-url，并有 itemprop="image" 的 meta；loadBannerDirect 是旧写法
+  function coverOf(html) {
+    const m = html.match(/<meta[^>]*\bitemprop="image"[^>]*\bcontent="([^"]+)"/)
+      || html.match(/\bz-bg-loader-url="([^"]+)"/)
+      || html.match(/loadBannerDirect\(\s*['"]([^'"]+)['"]/);
+    return m ? imgRef(abs(m[1])) : undefined;
+  }
+
   // 列表卡片：<article>…<a href="/archives/ID/">…loadBannerDirect('封面')…<h2 class="post-card-title">标题</h2>…
   // 广告卡是 <article class="ad-item">（外链），跳过
   function parseCards(html) {
@@ -144,8 +152,8 @@ export default function (hg) {
       if (!title) continue;
       seen[a[1]] = 1;
       const it = { id: a[1], title, type: 'movie' };
-      const c = p.match(/loadBannerDirect\(\s*['"]([^'"]+)['"]/);
-      if (c) it.cover = imgRef(abs(c[1]));
+      const cover = coverOf(p);
+      if (cover) it.cover = cover;
       const sub = p.match(/<span>([^<]*)<\/span>\s*<\/div>/);
       if (sub && clean(sub[1])) it.subtitle = clean(sub[1]);
       items.push(it);
@@ -257,9 +265,8 @@ export default function (hg) {
         for (let i = 0; i < n; i++) eps.push({ id: id + ':' + i, index: i + 1, episodeNumber: i + 1, label: n > 1 ? '视频 ' + (i + 1) : '播放' });
         const detail = { id, title, type: 'movie', playlists: [{ id: 'main', label: '默认', episodes: eps }] };
         const imgs = html.match(/data-xkrkllgl="([^"]+)"/);
-        if (imgs) detail.cover = imgRef(abs(imgs[1]));
-        const c = html.match(/loadBannerDirect\(\s*['"]([^'"]+)['"]/);
-        if (!detail.cover && c) detail.cover = imgRef(abs(c[1]));
+        const cover = coverOf(html) || (imgs && imgRef(abs(imgs[1])));
+        if (cover) detail.cover = cover;
         return detail;
       },
 

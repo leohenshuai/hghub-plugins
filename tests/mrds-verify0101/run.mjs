@@ -20,4 +20,10 @@ h = make('17.0', ios('17_0')); assert.equal((await h.api.auth.submit({ methodId:
 h = make('16.3', ios('17_0')); await assert.rejects(h.api.auth.submit({ methodId: 'web-verify' }, {}), /iOS 系统版本/); assert(!h.store.verified);
 h = make('16.3', ios('16_3'), page(2, 2)); await h.api.auth.submit({ methodId: 'web-verify' }, {});
 assert.equal((await h.api.catalog.list({ categoryId: 'mrds', cursor: '2' }, {})).next, null);
-console.log('PASS mrds verification UA binding and pager');
+const pic = 'https://pic.example/upload_01/xiao/20270101/1.jpeg';
+const card = inner => `<article class=""><a href="/archives/1/">${inner}<h2 class="post-card-title">x</h2></a></article>`;
+for (const inner of [`<div class="blog-background" z-bg-loader-url="${pic}"></div>`, `<meta itemprop="image" content="${pic}">`, `<script>loadBannerDirect('${pic}')</script>`]) {
+  h = make('16.3', ios('16_3'), card(inner)); await h.api.auth.submit({ methodId: 'web-verify' }, {});
+  const it = (await h.api.home.getSections({}, {})).items[0].items[0]; assert.equal(it.cover.url, pic); assert.equal(it.cover.transform.type, 'aes-cbc');
+}
+console.log('PASS mrds verification UA binding, pager and covers');
