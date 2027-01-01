@@ -1,7 +1,7 @@
 export const meta = {
   id: 'mrds',
   name: '每日大赛',
-  version: '1.1.0',
+  version: '1.1.1',
   protocol: 1,
   description: '每日大赛（mrds.com，吃瓜站，含多条镜像线路可切换）：15 个栏目、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -14,10 +14,12 @@ export const meta = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
   },
   timeouts: { read: 20, playback: 30 },
+  settings: [
+    { key: 'iosVersion', type: 'text', label: 'iOS 系统版本', default: '16.3', placeholder: '16.3', description: '需与手机“设置 > 通用 > 关于本机”一致，升级系统后请修改，否则网页验证不生效。' },
+  ],
 };
 
 const SITE = 'https://mrds.com';
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 // 前 12 个来自 Swift 项目，全部实测可用；czds/omjp/tgds 是站点「热门大赛」导航里的真实栏目（实测各 ~28 条），为新增
 const CATEGORIES = [
@@ -49,7 +51,13 @@ export default function (hg) {
     return SITE;
   }
   function fail(code, message, extra) { throw new hg.PluginError(code, message, extra); }
-  function headers() { return { 'User-Agent': UA, Referer: origin() + '/' }; }
+  // 站点的验证凭据绑定 User-Agent：必须与内置验证网页（WKWebView 默认标识）一致，否则凭据无效
+  function userAgent() {
+    const raw = String((hg.settings && hg.settings.get('iosVersion')) || '16.3').trim();
+    const v = /^\d{1,2}(\.\d{1,2}){1,2}$/.test(raw) ? raw : '16.3';
+    return 'Mozilla/5.0 (iPhone; CPU iPhone OS ' + v.replace(/\./g, '_') + ' like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+  }
+  function headers() { return { 'User-Agent': userAgent(), Referer: origin() + '/' }; }
   function pageOf(c) { const n = parseInt(c || '1', 10); return Number.isFinite(n) && n > 0 ? n : 1; }
   function clean(t) { return String(t || '').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim(); }
   function abs(u) {
@@ -113,9 +121,12 @@ export default function (hg) {
 
   // 下一页：分页条里存在 <li class="next">（越界页会 404，不能按条目数判断）
   function hasNext(html) {
-    const i = html.indexOf('class="page-navigator"');
+    // 2027-01 起分页条带当前页/总页数；末页的 li.next 仍在但只剩禁用按钮
+    const t = html.match(/data-current-page="(\d+)"\s+data-total-pages="(\d+)"/);
+    if (t) return Number(t[1]) < Number(t[2]);
+    const i = html.search(/class="page-navigator[ "]/);
     if (i < 0) return false;
-    return /<li class="next">/.test(html.slice(i, html.indexOf('</ul>', i)));
+    return /<li class="next">\s*<a\b/.test(html.slice(i, html.indexOf('</ul>', i)));
   }
 
   // 列表卡片：<article>…<a href="/archives/ID/">…loadBannerDirect('封面')…<h2 class="post-card-title">标题</h2>…
@@ -186,7 +197,10 @@ export default function (hg) {
         const base = origin();
         await hg.webview.open({ url: base + '/', title: '等首页内容出现后点完成', doneWhen: { urlPrefix: base + '/', manual: true }, timeoutSec: 300 });
         if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '验证已取消');
-        await fetchHtml(base + '/', ctx);   // 仍是验证页会原样抛 INTERACTION_REQUIRED，不报成功
+        try { await fetchHtml(base + '/', ctx); } catch (e) {
+          if (e && e.code === 'INTERACTION_REQUIRED') fail('INTERACTION_REQUIRED', '网页已打开，但站点没有认可这次验证：请核对插件设置里的“iOS 系统版本”是否与手机一致，再重试');
+          throw e;
+        }
         await hg.storage.set('verified', base);
         return { status: 'ok', user: { id: base, name: '已完成网页验证', description: new URL(base).hostname } };
       },

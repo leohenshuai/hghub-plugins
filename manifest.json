@@ -89,7 +89,7 @@
     {
       "id": "mrds",
       "name": "每日大赛",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "每日大赛（mrds.com，吃瓜站，含多条镜像线路可切换）：15 个栏目、搜索、详情与 HLS 播放。",
       "url": "plugins/mrds.js"
     },
