@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.10',
+  version: '1.1.11',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -11,14 +11,16 @@ export const meta = {
   linkDomains: ['91porn.com', 'sp2026.com'],
   defaultHeaders: {
     Referer: 'https://91porn.com/',
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
   },
   timeouts: { read: 20, playback: 30 },
+  settings: [
+    { key: 'iosVersion', type: 'text', label: 'iOS 系统版本', default: '16.3', placeholder: '16.3', description: '需与手机“设置 > 通用 > 关于本机”一致，升级系统后请修改，否则网页验证不生效。' },
+  ],
 };
 
 const SITE = 'https://91porn.com';
 const MIRROR = 'https://sp2026.com';
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const CATEGORIES = [
   { id: 'latest', label: '最近更新', q: '' },
   { id: 'ori', label: '91原创', q: 'category=ori&viewtype=basic' },
@@ -35,7 +37,7 @@ const CATEGORIES = [
 ];
 
 export default function (hg) {
-  // 仅网络和上游故障可切换；访问限制、人工验证不重试。
+  // 网络、上游故障可切换；游客遇到人工验证时改走镜像，每站只试一次。登录账号不换站，限流不换站。
   // endpoint.current 仍保留用户所选线路，自动切换只在本次插件实例内生效。
   let autoOrigin = '', accountOriginMem = '', accountEpoch = 0;
   const ACCOUNT_ORIGIN = '91porn:accountOrigin:v1';
@@ -57,7 +59,13 @@ export default function (hg) {
 
   // 免责声明页只是一个链接，index.php / v.php 可直接访问；语言靠 Cookie language=cn_CN 切到简体中文标题。
   // 游客仍显式选择语言；登录后必须去掉显式 Cookie，否则会覆盖宿主的网页登录会话。
-  function headers() { return { 'User-Agent': UA, Referer: origin() + '/' }; }
+  // 验证结果绑定完整 User-Agent，必须与宿主验证窗口（WKWebView 默认值）一致
+  function userAgent() {
+    const raw = String((hg.settings && hg.settings.get('iosVersion')) || '16.3').trim();
+    const v = /^\d{1,2}(\.\d{1,2}){1,2}$/.test(raw) ? raw : '16.3';
+    return 'Mozilla/5.0 (iPhone; CPU iPhone OS ' + v.replace(/\./g, '_') + ' like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+  }
+  function headers() { return { 'User-Agent': userAgent(), Referer: origin() + '/' }; }
 
   function requireInteraction(res) {
     const html = String(res.data || '');
@@ -119,7 +127,7 @@ export default function (hg) {
     }
     // 登录状态按精确 origin 隔离；坏站不能静默降级到另一个站的游客页面。
     const candidates = loggedInOrigin ? [source] : [source].concat(known.filter(function (o) { return o !== source; }));
-    let lastError;
+    let lastError, gateError;
     for (let i = 0; i < candidates.length; i++) {
       if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
       const base = candidates[i];
@@ -143,11 +151,12 @@ export default function (hg) {
         fail('UPSTREAM_ERROR', '页面暂时不可用（HTTP ' + res.status + '）');
       } catch (e) {
         if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '调用已取消');
-        if (!e || ['NETWORK', 'TIMEOUT', 'UPSTREAM_ERROR'].indexOf(e.code) < 0) throw e;
+        if (!e || ['NETWORK', 'TIMEOUT', 'UPSTREAM_ERROR', 'INTERACTION_REQUIRED'].indexOf(e.code) < 0) throw e;
+        if (e.code === 'INTERACTION_REQUIRED') gateError = gateError || e;
         lastError = e;
       }
     }
-    throw lastError;
+    throw gateError || lastError;
   }
 
   function encodeUrl(u) { try { return encodeURI(decodeURI(u)); } catch (e) { return encodeURI(u); } }
@@ -704,7 +713,11 @@ export default function (hg) {
         await hg.webview.open({ url: base + '/login.php', title: manual ? '临时窗口：重新登录并完成验证后点完成' : '91porn 登录 · ' + new URL(base).hostname,
           doneWhen, timeoutSec: 600 });
         if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '登录已取消');
-        const user = await readAccount(base, ctx);
+        let user;
+        try { user = await readAccount(base, ctx); } catch (e) {
+          if (!e || e.code !== 'INTERACTION_REQUIRED') throw e;
+          fail('INTERACTION_REQUIRED', '网页已完成，但站点没有接受验证结果。请核对插件设置里的“iOS 系统版本”与手机一致后重试，或改用镜像站登录');
+        }
         if (epoch !== accountEpoch || (ctx && ctx.signal && ctx.signal.aborted)) fail('CANCELLED', '账号操作已更新，请重试');
         if (!user) fail('AUTH_INVALID', '站点尚未确认登录，请在网页完成用户名、密码及验证码后再点完成');
         // 确认成功后才改变正在使用的账号站点；取消不会改之前的选择。
@@ -876,7 +889,9 @@ export default function (hg) {
         if (real) urls.push(real);
         // 注释内的旧 source/脚本不是当前候选；包括未闭合注释（余下正文均属注释）。
         // 输入已由页面请求的 8 MiB maxBytes 约束；这里只做有界的单次剔除，不执行页面脚本。
-        const activeHtml = html.replace(/<!--[\s\S]*?(?:--!?>|$)/g, '');
+        // <script> 内的 <!-- … //--> 是老式写法，浏览器照常执行，站点真实地址就在里面：只剔除脚本外的注释。
+        const activeHtml = html.replace(/<!--[\s\S]*?(?:--!?>|$)|(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>|$)/gi,
+          function (_, open, body, close) { return open ? open + body.replace(/<!--|--!?>/g, '') + close : ''; });
         // 2) 兜底：现有 strencode2(escape) 地址提取；不处理注释中的旧调用。
         const fb = decodeStrencode(activeHtml);
         for (let i = 0; i < fb.length; i++) if (urls.indexOf(fb[i]) < 0) urls.push(fb[i]);

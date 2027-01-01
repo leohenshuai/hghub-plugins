@@ -8,7 +8,7 @@ for(const id of ['91porn','avtoday']){
  for(const [status,data,code] of [[403,'Forbidden','INTERACTION_REQUIRED'],[200,'<title>Just a moment...</title>','INTERACTION_REQUIRED'],[403,'<i id="challenge-form">','INTERACTION_REQUIRED'],[429,'limit','RATE_LIMITED']]){
   const calls=[];const api=factory({PluginError,storage:{get:async()=>null,set:async()=>assert.fail()},http:{fetch:async req=>{calls.push(req);return {ok:status===200,status,data,url:req.url}}}});
   const op=id==='avtoday'?api.search.search({query:'test'},ctx):api.catalog.list({categoryId:'latest'},ctx);
-  await assert.rejects(op,e=>e.code===code);assert.equal(calls.length,1);
+  await assert.rejects(op,e=>e.code===code);assert.equal(calls.length,id==='91porn'&&code==='INTERACTION_REQUIRED'?2:1);
  }
 }
 const factory=await load('91porn');let opened=false;
