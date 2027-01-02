@@ -1,7 +1,7 @@
 export const meta = {
   id: '91porn',
   name: '91porn',
-  version: '1.1.11',
+  version: '1.1.12',
   protocol: 1,
   description: '91porn：分类、搜索、详情、MP4 播放与账号登录。验证码在内置网页完成（需支持网页登录的新版 HGhub）；主站与 sp2026 镜像独立登录。',
   author: 'community',
@@ -15,7 +15,7 @@ export const meta = {
   },
   timeouts: { read: 20, playback: 30 },
   settings: [
-    { key: 'iosVersion', type: 'text', label: 'iOS 系统版本', default: '16.3', placeholder: '16.3', description: '需与手机“设置 > 通用 > 关于本机”一致，升级系统后请修改，否则网页验证不生效。' },
+    { key: 'iosVersion', type: 'text', label: 'iOS 系统版本', default: '16.3', placeholder: '16.3', description: '新版 App 网页验证后自动识别，无需填写。旧版需与手机“设置 > 通用 > 关于本机”一致。' },
   ],
 };
 
@@ -60,7 +60,19 @@ export default function (hg) {
   // 免责声明页只是一个链接，index.php / v.php 可直接访问；语言靠 Cookie language=cn_CN 切到简体中文标题。
   // 游客仍显式选择语言；登录后必须去掉显式 Cookie，否则会覆盖宿主的网页登录会话。
   // 验证结果绑定完整 User-Agent，必须与宿主验证窗口（WKWebView 默认值）一致
+  // 新版 HGhub 的网页验证会返回验证窗口的真实 User-Agent，持久化后优先使用；老宿主回退设置里的系统版本
+  const WEBVIEW_UA = 'webviewUA';
+  let webUA = null;
+  async function loadUA() {
+    if (webUA === null) webUA = (hg.storage && hg.storage.get && await hg.storage.get(WEBVIEW_UA)) || '';
+  }
+  async function saveUA(result) {
+    webUA = (result && result.userAgent) || '';
+    if (webUA) await hg.storage.set(WEBVIEW_UA, webUA);
+    else await hg.storage.delete(WEBVIEW_UA);
+  }
   function userAgent() {
+    if (webUA) return webUA;
     const raw = String((hg.settings && hg.settings.get('iosVersion')) || '16.3').trim();
     const v = /^\d{1,2}(\.\d{1,2}){1,2}$/.test(raw) ? raw : '16.3';
     return 'Mozilla/5.0 (iPhone; CPU iPhone OS ' + v.replace(/\./g, '_') + ' like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
@@ -84,6 +96,7 @@ export default function (hg) {
 
   async function request(url, ctx, extra) {
     const saved = await accountOrigin();
+    await loadUA();
     const target = new URL(url);
     // guest:true 强制匿名会话（不注入宿主账号 Cookie），用于额度耗尽后的 7 天外降级
     const forceGuest = !!(extra && extra.guest === true);
@@ -710,13 +723,14 @@ export default function (hg) {
         const manual = hg.env.features.includes('webview.manual-completion');
         const doneWhen = { urlPrefix: base + '/index.php', cookieNames: ['CLIPSHARE'] };
         if (manual) doneWhen.manual = true;
-        await hg.webview.open({ url: base + '/login.php', title: manual ? '临时窗口：重新登录并完成验证后点完成' : '91porn 登录 · ' + new URL(base).hostname,
+        const verified = await hg.webview.open({ url: base + '/login.php', title: manual ? '临时窗口：重新登录并完成验证后点完成' : '91porn 登录 · ' + new URL(base).hostname,
           doneWhen, timeoutSec: 600 });
+        await saveUA(verified);
         if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '登录已取消');
         let user;
         try { user = await readAccount(base, ctx); } catch (e) {
           if (!e || e.code !== 'INTERACTION_REQUIRED') throw e;
-          fail('INTERACTION_REQUIRED', '网页已完成，但站点没有接受验证结果。请核对插件设置里的“iOS 系统版本”与手机一致后重试，或改用镜像站登录');
+          fail('INTERACTION_REQUIRED', webUA ? '网页已完成，但站点没有接受验证结果。请重试，或改用镜像站登录' : '网页已完成，但站点没有接受验证结果。请核对插件设置里的“iOS 系统版本”与手机一致后重试，或改用镜像站登录');
         }
         if (epoch !== accountEpoch || (ctx && ctx.signal && ctx.signal.aborted)) fail('CANCELLED', '账号操作已更新，请重试');
         if (!user) fail('AUTH_INVALID', '站点尚未确认登录，请在网页完成用户名、密码及验证码后再点完成');

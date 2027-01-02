@@ -1,7 +1,7 @@
 export const meta = {
   id: 'mrds',
   name: '每日大赛',
-  version: '1.1.2',
+  version: '1.1.3',
   protocol: 1,
   description: '每日大赛（mrds.com，吃瓜站，含多条镜像线路可切换）：15 个栏目、搜索、详情与 HLS 播放。',
   author: 'community',
@@ -15,7 +15,7 @@ export const meta = {
   },
   timeouts: { read: 20, playback: 30 },
   settings: [
-    { key: 'iosVersion', type: 'text', label: 'iOS 系统版本', default: '16.3', placeholder: '16.3', description: '需与手机“设置 > 通用 > 关于本机”一致，升级系统后请修改，否则网页验证不生效。' },
+    { key: 'iosVersion', type: 'text', label: 'iOS 系统版本', default: '16.3', placeholder: '16.3', description: '新版 App 网页验证后自动识别，无需填写。旧版需与手机“设置 > 通用 > 关于本机”一致。' },
   ],
 };
 
@@ -52,7 +52,19 @@ export default function (hg) {
   }
   function fail(code, message, extra) { throw new hg.PluginError(code, message, extra); }
   // 站点的验证凭据绑定 User-Agent：必须与内置验证网页（WKWebView 默认标识）一致，否则凭据无效
+  // 新版 HGhub 的网页验证会返回验证窗口的真实 User-Agent，持久化后优先使用；老宿主回退设置里的系统版本
+  const WEBVIEW_UA = 'webviewUA';
+  let webUA = null;
+  async function loadUA() {
+    if (webUA === null) webUA = (hg.storage && hg.storage.get && await hg.storage.get(WEBVIEW_UA)) || '';
+  }
+  async function saveUA(result) {
+    webUA = (result && result.userAgent) || '';
+    if (webUA) await hg.storage.set(WEBVIEW_UA, webUA);
+    else await hg.storage.delete(WEBVIEW_UA);
+  }
   function userAgent() {
+    if (webUA) return webUA;
     const raw = String((hg.settings && hg.settings.get('iosVersion')) || '16.3').trim();
     const v = /^\d{1,2}(\.\d{1,2}){1,2}$/.test(raw) ? raw : '16.3';
     return 'Mozilla/5.0 (iPhone; CPU iPhone OS ' + v.replace(/\./g, '_') + ' like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
@@ -71,6 +83,7 @@ export default function (hg) {
   // 同一路径请求已声明的镜像，不拿首页 200 当作目标页面/视频可用。
   // 仅在本实例记住成功镜像，不修改宿主当前线路或持久设置。
   async function fetchHtml(url, ctx, allow404) {
+    await loadUA();
     const deadline = Date.now() + 15000;
     const known = ENDPOINT_URLS.slice();
     const parsed = new URL(url);
@@ -203,10 +216,11 @@ export default function (hg) {
           fail('UNSUPPORTED', '当前 App 版本不支持网页验证，请更新 HGhub');
         }
         const base = origin();
-        await hg.webview.open({ url: base + '/', title: '等首页内容出现后点完成', doneWhen: { urlPrefix: base + '/', manual: true }, timeoutSec: 300 });
+        const verified = await hg.webview.open({ url: base + '/', title: '等首页内容出现后点完成', doneWhen: { urlPrefix: base + '/', manual: true }, timeoutSec: 300 });
+        await saveUA(verified);
         if (ctx && ctx.signal && ctx.signal.aborted) fail('CANCELLED', '验证已取消');
         try { await fetchHtml(base + '/', ctx); } catch (e) {
-          if (e && e.code === 'INTERACTION_REQUIRED') fail('INTERACTION_REQUIRED', '网页已打开，但站点没有认可这次验证：请核对插件设置里的“iOS 系统版本”是否与手机一致，再重试');
+          if (e && e.code === 'INTERACTION_REQUIRED') fail('INTERACTION_REQUIRED', webUA ? '网页已打开，但站点没有认可这次验证，请重试或切换线路' : '网页已打开，但站点没有认可这次验证：请核对插件设置里的“iOS 系统版本”是否与手机一致，再重试');
           throw e;
         }
         await hg.storage.set('verified', base);
